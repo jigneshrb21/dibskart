@@ -10,7 +10,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -154,14 +153,13 @@ public class OutboxPublisher {
 
     private void recordFailure(OutboxEventEntity event, Exception ex) {
         long backoffMs = computeBackoffMs(event.getAttempts());
-        Instant nextAttemptAt = Instant.now().plusMillis(backoffMs);
         String message = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
         if (message.length() > MAX_ERROR_LENGTH) {
             message = message.substring(0, MAX_ERROR_LENGTH);
         }
         log.warn("Failed publishing outbox event {} (attempt {}, instance {}): {}",
                 event.getId(), event.getAttempts() + 1, instanceId, message);
-        leaseService.markFailed(event.getId(), instanceId, nextAttemptAt, message);
+        leaseService.markFailed(event.getId(), instanceId, backoffMs, message);
     }
 
     private long computeBackoffMs(int previousAttempts) {

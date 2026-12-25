@@ -15,7 +15,6 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -132,7 +131,7 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
         assertThat(claimedByB.get(0).getId()).isEqualTo(eventId);
 
         int stalePublish = leaseService.markPublished(eventId, "instance-a");
-        int staleFail = leaseService.markFailed(eventId, "instance-a", Instant.now().plusSeconds(5), "stale err");
+        int staleFail = leaseService.markFailed(eventId, "instance-a", 5_000L, "stale err");
         assertThat(stalePublish).isZero();
         assertThat(staleFail).isZero();
 
