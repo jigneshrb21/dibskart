@@ -8,10 +8,16 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@TestPropertySource(properties = {
+        "dibskart.outbox.scheduler-enabled=false",
+        "spring.kafka.listener.auto-startup=false",
+        "spring.kafka.admin.auto-create=false"
+})
 public abstract class AbstractPostgresIntegrationTest {
 
     static final DockerImageName POSTGRES_IMAGE = DockerImageName.parse("postgres:16.6-alpine");
@@ -43,7 +49,7 @@ public abstract class AbstractPostgresIntegrationTest {
 
     @BeforeEach
     void cleanDatabase() {
-        jdbcTemplate.execute("TRUNCATE TABLE orders, inventory, products CASCADE");
+        jdbcTemplate.execute("TRUNCATE TABLE order_activity, outbox_events, orders, inventory, products CASCADE");
     }
 
     protected String baseUrl() {

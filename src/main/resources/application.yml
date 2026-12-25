@@ -27,3 +27,47 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    admin:
+      fail-fast: false
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 1000
+        request.timeout.ms: 800
+        delivery.timeout.ms: 1200
+        linger.ms: 0
+    consumer:
+      group-id: dibskart-order-activity
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    listener:
+      ack-mode: record
+
+dibskart:
+  kafka:
+    topics:
+      order-events: orders.events
+      order-events-dlt: orders.events.DLT
+      partitions: 3
+      replicas: 1
+    consumer:
+      retry:
+        initial-interval-ms: 1000
+        multiplier: 2.0
+        max-interval-ms: 10000
+        max-retries: 4
+  outbox:
+    scheduler-enabled: true
+    poll-interval-ms: 500
+    batch-size: 10
+    lease-seconds: 30
+    send-timeout-ms: 1500
+    retry-initial-backoff-ms: 1000
+    retry-max-backoff-ms: 15000

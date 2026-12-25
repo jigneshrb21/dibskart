@@ -1,6 +1,8 @@
 package com.dibskart.order;
 
+import com.dibskart.common.event.OrderConfirmedEvent;
 import com.dibskart.inventory.InventoryService;
+import com.dibskart.outbox.OutboxService;
 import com.dibskart.product.ProductLookupService;
 import com.dibskart.product.ProductSnapshot;
 import org.springframework.stereotype.Service;
@@ -15,15 +17,18 @@ class OrderTransactionService {
     private final OrderRepository orderRepository;
     private final ProductLookupService productLookupService;
     private final InventoryService inventoryService;
+    private final OutboxService outboxService;
 
     OrderTransactionService(
             OrderRepository orderRepository,
             ProductLookupService productLookupService,
-            InventoryService inventoryService
+            InventoryService inventoryService,
+            OutboxService outboxService
     ) {
         this.orderRepository = orderRepository;
         this.productLookupService = productLookupService;
         this.inventoryService = inventoryService;
+        this.outboxService = outboxService;
     }
 
     @Transactional(readOnly = true)
@@ -71,6 +76,17 @@ class OrderTransactionService {
 
         order.confirm();
         OrderEntity saved = orderRepository.saveAndFlush(order);
+
+        outboxService.enqueueOrderConfirmed(new OrderConfirmedEvent.Payload(
+                saved.getId(),
+                saved.getProductId(),
+                saved.getQuantity(),
+                saved.getUnitPriceCents(),
+                saved.getTotalPriceCents(),
+                saved.getCurrency(),
+                saved.getStatus().name()
+        ));
+
         return toResponse(saved);
     }
 
