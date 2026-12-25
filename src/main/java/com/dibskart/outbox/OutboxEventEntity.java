@@ -8,7 +8,6 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 @Entity
@@ -57,19 +56,6 @@ class OutboxEventEntity {
     private Instant publishedAt;
 
     protected OutboxEventEntity() {
-    }
-
-    OutboxEventEntity(UUID id, String aggregateType, UUID aggregateId, String eventType, String payload) {
-        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-        this.id = id;
-        this.aggregateType = aggregateType;
-        this.aggregateId = aggregateId;
-        this.eventType = eventType;
-        this.payload = payload;
-        this.status = OutboxStatus.PENDING;
-        this.attempts = 0;
-        this.nextAttemptAt = now;
-        this.createdAt = now;
     }
 
     UUID getId() {

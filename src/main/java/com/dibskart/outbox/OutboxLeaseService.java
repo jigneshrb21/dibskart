@@ -3,7 +3,6 @@ package com.dibskart.outbox;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -27,7 +26,7 @@ class OutboxLeaseService {
     }
 
     @Transactional
-    int markFailed(UUID id, String instanceId, Instant nextAttemptAt, String lastError) {
-        return outboxRepository.markFailed(id, instanceId, nextAttemptAt, lastError);
+    int markFailed(UUID id, String instanceId, long backoffMs, String lastError) {
+        return outboxRepository.markFailed(id, instanceId, backoffMs, lastError);
     }
 }

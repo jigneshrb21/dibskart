@@ -5,11 +5,28 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
 interface OutboxRepository extends JpaRepository<OutboxEventEntity, UUID> {
+
+    @Modifying(flushAutomatically = true)
+    @Query(nativeQuery = true, value = """
+            INSERT INTO outbox_events (
+                id, aggregate_type, aggregate_id, event_type, payload,
+                status, attempts, next_attempt_at, created_at
+            ) VALUES (
+                :id, :aggregateType, :aggregateId, :eventType, :payload,
+                'PENDING', 0, NOW(), NOW()
+            )
+            """)
+    void insertPending(
+            @Param("id") UUID id,
+            @Param("aggregateType") String aggregateType,
+            @Param("aggregateId") UUID aggregateId,
+            @Param("eventType") String eventType,
+            @Param("payload") String payload
+    );
 
     @Query(nativeQuery = true, value = """
             UPDATE outbox_events
@@ -51,7 +68,7 @@ interface OutboxRepository extends JpaRepository<OutboxEventEntity, UUID> {
     @Query(nativeQuery = true, value = """
             UPDATE outbox_events
             SET attempts = attempts + 1,
-                next_attempt_at = :nextAttemptAt,
+                next_attempt_at = NOW() + (:backoffMs * INTERVAL '1 millisecond'),
                 locked_until = NULL,
                 locked_by = NULL,
                 last_error = :lastError
@@ -62,7 +79,7 @@ interface OutboxRepository extends JpaRepository<OutboxEventEntity, UUID> {
     int markFailed(
             @Param("id") UUID id,
             @Param("instanceId") String instanceId,
-            @Param("nextAttemptAt") Instant nextAttemptAt,
+            @Param("backoffMs") long backoffMs,
             @Param("lastError") String lastError
     );
 }

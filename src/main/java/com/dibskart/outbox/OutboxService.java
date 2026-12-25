@@ -41,14 +41,13 @@ public class OutboxService {
             throw new IllegalStateException("Failed to serialize OrderConfirmedEvent for order " + payload.orderId(), ex);
         }
 
-        OutboxEventEntity entity = new OutboxEventEntity(
+        outboxRepository.insertPending(
                 eventId,
                 OrderConfirmedEvent.AGGREGATE_TYPE,
                 payload.orderId(),
                 OrderConfirmedEvent.EVENT_TYPE,
                 serializedPayload
         );
-        outboxRepository.saveAndFlush(entity);
         return eventId;
     }
 }
