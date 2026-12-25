@@ -1,0 +1,17 @@
+package com.dibskart.order;
+
+import java.time.Instant;
+import java.util.UUID;
+
+public record OrderResponse(
+        UUID id,
+        UUID productId,
+        int quantity,
+        long unitPriceCents,
+        long totalPriceCents,
+        String currency,
+        OrderStatus status,
+        Instant createdAt,
+        Instant updatedAt
+) {
+}

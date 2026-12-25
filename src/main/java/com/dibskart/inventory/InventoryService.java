@@ -1,0 +1,70 @@
+package com.dibskart.inventory;
+
+import com.dibskart.product.ProductLookupService;
+import com.dibskart.product.ProductNotFoundException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.UUID;
+
+@Service
+public class InventoryService {
+
+    public static final int MAX_STOCK_ADDITION = 1_000_000;
+
+    private final InventoryRepository inventoryRepository;
+    private final ProductLookupService productLookupService;
+
+    InventoryService(InventoryRepository inventoryRepository, ProductLookupService productLookupService) {
+        this.inventoryRepository = inventoryRepository;
+        this.productLookupService = productLookupService;
+    }
+
+    @Transactional
+    public StockResponse addStock(UUID productId, AddStockRequest request) {
+        int quantity = request.quantity();
+        if (quantity < 1 || quantity > MAX_STOCK_ADDITION) {
+            throw new IllegalArgumentException("Stock addition quantity out of allowed bounds: " + quantity);
+        }
+
+        productLookupService.getRequiredProduct(productId);
+
+        int rowsAffected = inventoryRepository.upsertAddStock(productId, quantity);
+        if (rowsAffected != 1) {
+            throw new StockOverflowException("Adding " + quantity + " units would exceed maximum inventory capacity");
+        }
+
+        InventoryEntity updated = inventoryRepository.findById(productId)
+                .orElseThrow(() -> new IllegalStateException("Inventory row missing immediately after upsert"));
+
+        return new StockResponse(
+                updated.getProductId(),
+                updated.getAvailableQuantity(),
+                updated.getVersion(),
+                updated.getUpdatedAt()
+        );
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void deductStock(UUID productId, int quantity) {
+        if (quantity < 1) {
+            throw new IllegalArgumentException("Deduction quantity must be positive");
+        }
+
+        int updatedRows = inventoryRepository.deductStockIfAvailable(productId, quantity);
+        if (updatedRows != 1) {
+            if (!productLookupService.existsById(productId)) {
+                throw new ProductNotFoundException(productId);
+            }
+            throw new InsufficientStockException(productId, quantity);
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public int getAvailableQuantity(UUID productId) {
+        return inventoryRepository.findById(productId)
+                .map(InventoryEntity::getAvailableQuantity)
+                .orElse(0);
+    }
+}
