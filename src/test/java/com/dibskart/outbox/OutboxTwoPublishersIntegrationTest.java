@@ -25,6 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -151,10 +152,30 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
         assertThat(leaseService.markPublished(eventId, "instance-b")).isEqualTo(1);
     }
 
+    @Test
+    void twoInstancesClaimDisjointBatchesBeforeEitherMarksAny() {
+        ProductResponse product = createProductAndAddStock("P2-DISJOINT-CLAIM", 10);
+        for (int i = 0; i < 10; i++) {
+            ResponseEntity<OrderResponse> res = placeOrder(product.id(), 1, "disjoint-claim-" + i);
+            assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        }
+
+        List<OutboxEventEntity> claimedByA = leaseService.claimBatch("instance-a", 5, 30);
+        List<OutboxEventEntity> claimedByB = leaseService.claimBatch("instance-b", 5, 30);
+
+        Set<UUID> eventIdsA = claimedByA.stream().map(OutboxEventEntity::getId).collect(Collectors.toSet());
+        Set<UUID> eventIdsB = claimedByB.stream().map(OutboxEventEntity::getId).collect(Collectors.toSet());
+
+        assertThat(eventIdsA).hasSize(5);
+        assertThat(eventIdsB).hasSize(5);
+        assertThat(eventIdsA).doesNotContainAnyElementsOf(eventIdsB);
+    }
+
     private int drainAsPublisher(OutboxPublisher publisher, CountDownLatch startLatch) throws Exception {
         startLatch.await();
+        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(30).toNanos();
         int totalSucceeded = 0;
-        while (true) {
+        while (System.nanoTime() < deadlineNanos) {
             OutboxPublisher.BatchResult result = publisher.publishPendingBatch();
             totalSucceeded += result.succeeded();
             if (result.claimed() == 0) {
@@ -168,5 +189,6 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
                 Thread.sleep(25);
             }
         }
+        throw new AssertionError("Outbox drain loop exceeded 30-second deadline for " + publisher.getInstanceId());
     }
 }

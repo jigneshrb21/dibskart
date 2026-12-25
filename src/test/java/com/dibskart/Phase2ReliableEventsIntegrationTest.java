@@ -43,6 +43,7 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -157,17 +158,31 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
                 String.class,
                 orderId
         );
-        kafkaTemplate.send("orders.events", orderId.toString(), payload).get();
-        kafkaTemplate.send("orders.events", orderId.toString(), payload).get();
+        UUID eventId = objectMapper.readValue(payload, OrderConfirmedEvent.class).eventId();
 
-        Thread.sleep(1000);
+        try (KafkaConsumer<String, String> dltConsumer =
+                     createConsumerAtEnd("dlt-dup-verifier-" + UUID.randomUUID(), "orders.events.DLT")) {
+            kafkaTemplate.send("orders.events", orderId.toString(), payload).get();
+            kafkaTemplate.send("orders.events", orderId.toString(), payload).get();
 
-        Integer activityCount = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM order_activity WHERE order_id = ?",
-                Integer.class,
-                orderId
-        );
-        assertThat(activityCount).isEqualTo(1);
+            verify(orderActivityService, timeout(15_000).times(3))
+                    .recordActivity(argThat(e -> e != null && eventId.equals(e.eventId())));
+
+            Integer activityCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM order_activity WHERE event_id = ?",
+                    Integer.class,
+                    eventId
+            );
+            assertThat(activityCount).isEqualTo(1);
+
+            List<ConsumerRecord<String, String>> dltRecords = pollUntilMatchingCount(
+                    dltConsumer,
+                    Duration.ofSeconds(2),
+                    1,
+                    r -> orderId.toString().equals(r.key()) || payload.equals(r.value())
+            );
+            assertThat(dltRecords).isEmpty();
+        }
     }
 
     @Test

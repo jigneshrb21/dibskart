@@ -42,24 +42,28 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
         addStockViaHttp(product.id(), 100);
 
         int totalRequests = 500;
+        int workerThreads = 200;
         String payload = objectMapper.writeValueAsString(new PlaceOrderRequest(product.id(), 1));
 
-        CountDownLatch readyLatch = new CountDownLatch(totalRequests);
+        CountDownLatch readyLatch = new CountDownLatch(workerThreads);
         CountDownLatch startLatch = new CountDownLatch(1);
         List<Future<HttpResponse<String>>> futures = new ArrayList<>(totalRequests);
 
-        try (ExecutorService executor = Executors.newFixedThreadPool(totalRequests)) {
+        try (ExecutorService executor = Executors.newFixedThreadPool(workerThreads)) {
             for (int i = 0; i < totalRequests; i++) {
                 final String idempotencyKey = "flash-order-" + i;
+                final boolean signalReady = i < workerThreads;
                 Callable<HttpResponse<String>> task = () -> {
                     HttpRequest request = HttpRequest.newBuilder()
-                            .uri(URI.create(baseUrl() + "/api/v1/orders"))
+                            .uri(URI.create("http://127.0.0.1:" + port + "/api/v1/orders"))
                             .timeout(Duration.ofSeconds(30))
                             .header("Content-Type", "application/json")
                             .header("Idempotency-Key", idempotencyKey)
                             .POST(HttpRequest.BodyPublishers.ofString(payload))
                             .build();
-                    readyLatch.countDown();
+                    if (signalReady) {
+                        readyLatch.countDown();
+                    }
                     startLatch.await();
                     return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
                 };
@@ -201,7 +205,7 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
             for (int i = 0; i < concurrentCalls; i++) {
                 Callable<HttpResponse<String>> task = () -> {
                     HttpRequest request = HttpRequest.newBuilder()
-                            .uri(URI.create(baseUrl() + "/api/v1/orders"))
+                            .uri(URI.create("http://127.0.0.1:" + port + "/api/v1/orders"))
                             .timeout(Duration.ofSeconds(30))
                             .header("Content-Type", "application/json")
                             .header("Idempotency-Key", idempotencyKey)
