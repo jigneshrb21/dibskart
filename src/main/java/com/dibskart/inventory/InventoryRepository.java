@@ -31,4 +31,14 @@ interface InventoryRepository extends JpaRepository<InventoryEntity, UUID> {
               AND available_quantity >= :quantity
             """)
     int deductStockIfAvailable(@Param("productId") UUID productId, @Param("quantity") int quantity);
+
+    @Modifying(flushAutomatically = true)
+    @Query(nativeQuery = true, value = """
+            UPDATE inventory
+            SET available_quantity = available_quantity + :quantity,
+                version = version + 1,
+                updated_at = NOW()
+            WHERE product_id = :productId
+            """)
+    int releaseStock(@Param("productId") UUID productId, @Param("quantity") int quantity);
 }

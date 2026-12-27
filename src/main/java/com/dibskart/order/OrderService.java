@@ -38,7 +38,7 @@ public class OrderService {
         }
 
         try {
-            OrderResponse created = orderTransactionService.createAndConfirmOrder(idempotencyKey, requestHash, request);
+            OrderResponse created = orderTransactionService.createPendingOrder(idempotencyKey, requestHash, request);
             return new OrderPlacementResult(created, true);
         } catch (DataIntegrityViolationException ex) {
             if (!ConstraintViolations.hasConstraint(ex, IDEMPOTENCY_CONSTRAINT_NAME)) {

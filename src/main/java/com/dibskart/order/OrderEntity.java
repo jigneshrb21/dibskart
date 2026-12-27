@@ -44,6 +44,9 @@ class OrderEntity {
     @Column(name = "request_hash", nullable = false, updatable = false, length = 64)
     private String requestHash;
 
+    @Column(name = "payment_deadline_at")
+    private Instant paymentDeadlineAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -61,7 +64,8 @@ class OrderEntity {
             long totalPriceCents,
             String currency,
             String idempotencyKey,
-            String requestHash
+            String requestHash,
+            Instant paymentDeadlineAt
     ) {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         this.id = id;
@@ -70,9 +74,10 @@ class OrderEntity {
         this.unitPriceCents = unitPriceCents;
         this.totalPriceCents = totalPriceCents;
         this.currency = currency;
-        this.status = OrderStatus.CREATED;
+        this.status = OrderStatus.PENDING_PAYMENT;
         this.idempotencyKey = idempotencyKey;
         this.requestHash = requestHash;
+        this.paymentDeadlineAt = paymentDeadlineAt;
         this.createdAt = now;
         this.updatedAt = now;
     }
@@ -80,6 +85,10 @@ class OrderEntity {
     void confirm() {
         this.status = this.status.transitionTo(OrderStatus.CONFIRMED);
         this.updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    Instant getPaymentDeadlineAt() {
+        return paymentDeadlineAt;
     }
 
     UUID getId() {

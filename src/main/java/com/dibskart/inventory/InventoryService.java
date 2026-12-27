@@ -61,6 +61,18 @@ public class InventoryService {
         }
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void releaseStock(UUID productId, int quantity) {
+        if (quantity < 1) {
+            throw new IllegalArgumentException("Release quantity must be positive");
+        }
+
+        int updatedRows = inventoryRepository.releaseStock(productId, quantity);
+        if (updatedRows != 1) {
+            throw new IllegalStateException("Inventory row missing while releasing stock for product " + productId);
+        }
+    }
+
     @Transactional(readOnly = true)
     public int getAvailableQuantity(UUID productId) {
         return inventoryRepository.findById(productId)

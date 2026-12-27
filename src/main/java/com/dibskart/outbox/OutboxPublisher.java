@@ -113,10 +113,10 @@ public class OutboxPublisher {
         }
 
         int succeeded = 0;
-        String topic = topicProperties.topics().orderEvents();
 
         for (OutboxEventEntity event : batch) {
             try {
+                String topic = resolveTopic(event.getEventType());
                 ProducerRecord<String, String> record = new ProducerRecord<>(
                         topic,
                         event.getAggregateId().toString(),
@@ -149,6 +149,16 @@ public class OutboxPublisher {
 
     String getInstanceId() {
         return instanceId;
+    }
+
+    private String resolveTopic(String eventType) {
+        var topics = topicProperties.topics();
+        return switch (eventType) {
+            case "OrderConfirmed" -> topics.orderEvents();
+            case "PaymentRequested", "PaymentRefundRequested" -> topics.paymentRequests();
+            case "PaymentSucceeded", "PaymentFailed" -> topics.paymentResults();
+            default -> throw new IllegalStateException("Unsupported outbox eventType: " + eventType);
+        };
     }
 
     private void recordFailure(OutboxEventEntity event, Exception ex) {

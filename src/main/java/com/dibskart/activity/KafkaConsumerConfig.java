@@ -23,10 +23,22 @@ class KafkaConsumerConfig {
             KafkaOperations<?, ?> kafkaOperations,
             KafkaTopicProperties topicProperties
     ) {
-        String dltTopic = topicProperties.topics().orderEventsDlt();
+        var topics = topicProperties.topics();
         DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
                 kafkaOperations,
-                (record, ex) -> new TopicPartition(dltTopic, record.partition())
+                (record, ex) -> {
+                    String dltTopic;
+                    if (topics.orderEvents().equals(record.topic())) {
+                        dltTopic = topics.orderEventsDlt();
+                    } else if (topics.paymentRequests().equals(record.topic())) {
+                        dltTopic = topics.paymentRequestsDlt();
+                    } else if (topics.paymentResults().equals(record.topic())) {
+                        dltTopic = topics.paymentResultsDlt();
+                    } else {
+                        dltTopic = record.topic() + ".DLT";
+                    }
+                    return new TopicPartition(dltTopic, record.partition());
+                }
         );
 
         var retryConfig = topicProperties.consumer().retry();

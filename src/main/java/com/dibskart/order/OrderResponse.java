@@ -11,6 +11,7 @@ public record OrderResponse(
         long totalPriceCents,
         String currency,
         OrderStatus status,
+        Instant paymentDeadlineAt,
         Instant createdAt,
         Instant updatedAt
 ) {

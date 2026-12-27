@@ -10,12 +10,20 @@ public record KafkaTopicProperties(
     public record Topics(
             String orderEvents,
             String orderEventsDlt,
+            String paymentRequests,
+            String paymentRequestsDlt,
+            String paymentResults,
+            String paymentResultsDlt,
             int partitions,
             int replicas
     ) {
     }
 
-    public record Consumer(Retry retry) {
+    public record Consumer(
+            String paymentGroupId,
+            String orderSagaGroupId,
+            Retry retry
+    ) {
         public record Retry(
                 long initialIntervalMs,
                 double multiplier,

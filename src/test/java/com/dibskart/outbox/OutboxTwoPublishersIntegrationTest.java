@@ -78,8 +78,8 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
                      createConsumerAtEnd("two-pub-verifier-" + UUID.randomUUID(), "orders.events")) {
             CountDownLatch startLatch = new CountDownLatch(1);
             try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
-                Callable<Integer> runnerA = () -> drainAsPublisher(publisherA, startLatch);
-                Callable<Integer> runnerB = () -> drainAsPublisher(publisherB, startLatch);
+                Callable<Integer> runnerA = () -> drainAsPublisher(publisherA, startLatch, totalOrders);
+                Callable<Integer> runnerB = () -> drainAsPublisher(publisherB, startLatch, totalOrders);
                 Future<Integer> futureA = executor.submit(runnerA);
                 Future<Integer> futureB = executor.submit(runnerB);
 
@@ -87,7 +87,7 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
                 int publishedByA = futureA.get();
                 int publishedByB = futureB.get();
 
-                assertThat(publishedByA + publishedByB).isEqualTo(totalOrders);
+                assertThat(publishedByA + publishedByB).isEqualTo(totalOrders * 3);
             }
 
             List<ConsumerRecord<String, String>> records = pollUntilMatchingCount(
@@ -103,7 +103,7 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
                 "SELECT COUNT(*) FROM outbox_events WHERE status = 'PUBLISHED' AND locked_by IS NULL",
                 Integer.class
         );
-        assertThat(publishedRows).isEqualTo(totalOrders);
+        assertThat(publishedRows).isEqualTo(totalOrders * 3);
 
         awaitCondition(Duration.ofSeconds(15), "all 25 order activities recorded", () -> {
             Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM order_activity", Integer.class);
@@ -170,7 +170,7 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
         assertThat(eventIdsA).doesNotContainAnyElementsOf(eventIdsB);
     }
 
-    private int drainAsPublisher(OutboxPublisher publisher, CountDownLatch startLatch) throws Exception {
+    private int drainAsPublisher(OutboxPublisher publisher, CountDownLatch startLatch, int totalOrders) throws Exception {
         startLatch.await();
         long deadlineNanos = System.nanoTime() + Duration.ofSeconds(30).toNanos();
         int totalSucceeded = 0;
@@ -182,7 +182,11 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
                         "SELECT COUNT(*) FROM outbox_events WHERE status = 'PENDING'",
                         Integer.class
                 );
-                if (remaining != null && remaining == 0) {
+                Integer activities = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM order_activity",
+                        Integer.class
+                );
+                if (remaining != null && remaining == 0 && activities != null && activities == totalOrders) {
                     return totalSucceeded;
                 }
                 Thread.sleep(25);

@@ -1,6 +1,6 @@
 package com.dibskart.order;
 
-import com.dibskart.common.event.OrderConfirmedEvent;
+import com.dibskart.common.event.PaymentRequestedEvent;
 import com.dibskart.inventory.InventoryService;
 import com.dibskart.outbox.OutboxService;
 import com.dibskart.product.ProductLookupService;
@@ -18,17 +18,23 @@ class OrderTransactionService {
     private final ProductLookupService productLookupService;
     private final InventoryService inventoryService;
     private final OutboxService outboxService;
+    private final PaymentProperties paymentProperties;
 
     OrderTransactionService(
             OrderRepository orderRepository,
             ProductLookupService productLookupService,
             InventoryService inventoryService,
-            OutboxService outboxService
+            OutboxService outboxService,
+            PaymentProperties paymentProperties
     ) {
+        if (paymentProperties.timeoutMs() <= 0) {
+            throw new IllegalStateException("dibskart.payment.timeout-ms must be > 0");
+        }
         this.orderRepository = orderRepository;
         this.productLookupService = productLookupService;
         this.inventoryService = inventoryService;
         this.outboxService = outboxService;
+        this.paymentProperties = paymentProperties;
     }
 
     @Transactional(readOnly = true)
@@ -44,7 +50,7 @@ class OrderTransactionService {
     }
 
     @Transactional
-    OrderResponse createAndConfirmOrder(
+    OrderResponse createPendingOrder(
             String idempotencyKey,
             String requestHash,
             PlaceOrderRequest request
@@ -57,7 +63,9 @@ class OrderTransactionService {
             throw new PriceOverflowException("Order total price exceeds supported range");
         }
 
-        OrderEntity order = new OrderEntity(
+        // Insert first using PostgreSQL clock so uk_orders_idempotency_key serializes concurrent retries
+        // and payment_deadline_at is anchored to PostgreSQL NOW() before touching inventory.
+        OrderEntity saved = orderRepository.insertPendingOrder(
                 UUID.randomUUID(),
                 product.id(),
                 request.quantity(),
@@ -65,26 +73,20 @@ class OrderTransactionService {
                 totalPriceCents,
                 product.currency(),
                 idempotencyKey,
-                requestHash
+                requestHash,
+                paymentProperties.timeoutMs()
         );
 
-        // Flush immediately so PostgreSQL enforces uk_orders_idempotency_key before touching inventory.
-        orderRepository.saveAndFlush(order);
-
-        // Deduct stock in the same database transaction; insufficient stock rolls back the order insert.
+        // Reserve stock in the same database transaction; insufficient stock rolls back the order insert.
         inventoryService.deductStock(product.id(), request.quantity());
 
-        order.confirm();
-        OrderEntity saved = orderRepository.saveAndFlush(order);
-
-        outboxService.enqueueOrderConfirmed(new OrderConfirmedEvent.Payload(
+        outboxService.enqueuePaymentRequested(new PaymentRequestedEvent.Payload(
                 saved.getId(),
                 saved.getProductId(),
                 saved.getQuantity(),
-                saved.getUnitPriceCents(),
                 saved.getTotalPriceCents(),
                 saved.getCurrency(),
-                saved.getStatus().name()
+                saved.getPaymentDeadlineAt()
         ));
 
         return toResponse(saved);
@@ -99,6 +101,7 @@ class OrderTransactionService {
                 entity.getTotalPriceCents(),
                 entity.getCurrency(),
                 entity.getStatus(),
+                entity.getPaymentDeadlineAt(),
                 entity.getCreatedAt(),
                 entity.getUpdatedAt()
         );

@@ -1,4 +1,4 @@
-# Dibskart (Phase 1 & Phase 2)
+# Dibskart (Phase 1, Phase 2 & Phase 3)
 
 Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular monolith backed by PostgreSQL, Flyway, and Apache Kafka (KRaft).
 
@@ -6,15 +6,17 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
 
 - **Modules**:
   - `com.dibskart.product` — Product creation and lookup (`ProductLookupService`).
-  - `com.dibskart.inventory` — Stock addition and atomic conditional PostgreSQL stock deduction (`InventoryService`).
-  - `com.dibskart.order` — Order placement, retrieval, idempotency enforcement (`uk_orders_idempotency_key`), explicit `OrderStatus` state machine (`CREATED -> CONFIRMED | CANCELLED`), and transactional outbox enqueueing.
-  - `com.dibskart.outbox` — Transactional outbox (`outbox_events`), multi-instance safe lease claiming (`FOR UPDATE SKIP LOCKED` + `locked_by` ownership fencing), idempotent `acks=all` Kafka publishing to `orders.events`, and explicit equal-partition creation of `orders.events` and `orders.events.DLT`.
-  - `com.dibskart.activity` — Kafka consumer recording idempotent order activity (`order_activity` with `ON CONFLICT (event_id) DO NOTHING`), routing malformed/invalid messages straight to `orders.events.DLT` and retrying transient/database errors with exponential backoff.
-  - `com.dibskart.common` — Consistent `ApiError` JSON responses via `@RestControllerAdvice` and shared `OrderConfirmedEvent` contract.
-- **Concurrency & Atomicity**:
-  - Order creation and inventory deduction run inside the same database transaction.
-  - `orders` insert is flushed first so PostgreSQL's unique constraint `uk_orders_idempotency_key` serializes concurrent retries with the same `Idempotency-Key` before touching inventory.
-  - Stock deduction uses an atomic conditional `UPDATE inventory SET available_quantity = available_quantity - :quantity ... WHERE product_id = :productId AND available_quantity >= :quantity` to prevent overselling.
+  - `com.dibskart.inventory` — Stock addition, atomic conditional PostgreSQL stock deduction, and compensating stock release (`InventoryService`).
+  - `com.dibskart.order` — Order placement, retrieval, idempotency enforcement (`uk_orders_idempotency_key`), `OrderStatus` state machine (`PENDING_PAYMENT -> CONFIRMED | CANCELLED | EXPIRED`), `OrderSagaService` (conditional transitions with PostgreSQL clock deadline enforcement), and `OrderExpiryScheduler`.
+  - `com.dibskart.payment` — Simulated payment processor consuming `payments.requests` (`PaymentRequested`, `PaymentRefundRequested`), calling `PaymentGateway` (`FakePaymentGateway`) outside any database transaction with idempotency keys, saving `payments` / `payment_refunds`, and publishing `PaymentSucceeded` / `PaymentFailed` via the outbox.
+  - `com.dibskart.outbox` — Transactional outbox (`outbox_events`), multi-instance safe lease claiming (`FOR UPDATE SKIP LOCKED` + `locked_by` ownership fencing), and event-type topic routing (`payments.requests`, `payments.results`, and `orders.events` exclusively for `OrderConfirmed`).
+  - `com.dibskart.activity` — Kafka consumer recording idempotent order activity (`order_activity` with `ON CONFLICT (event_id) DO NOTHING`), routing malformed/invalid messages straight to the matching `.DLT` topic and retrying transient/database errors with exponential backoff.
+  - `com.dibskart.common` — Consistent `ApiError` JSON responses via `@RestControllerAdvice` and shared event contracts.
+- **Concurrency & Saga Guarantees**:
+  - Order creation (`PENDING_PAYMENT` with PostgreSQL `NOW()` deadline), inventory deduction, and `PaymentRequested` outbox enqueueing execute in a single database transaction.
+  - `PaymentGateway` calls never run inside a database transaction; redelivered events finding `PROCESSING` call the gateway again with the same idempotency key (`orderId`), returning the original outcome without charging or refunding twice.
+  - Order status changes use conditional updates (`WHERE status = 'PENDING_PAYMENT'`, plus `payment_deadline_at > NOW()` for confirmation) so stock is released at most once and late payment successes after expiry trigger a refund instead of reviving the order.
+  - **Operational Note (DLT Handling)**: Any payment result (`PaymentSucceeded` / `PaymentFailed`) routed to `payments.results.DLT` requires manual refund review, because a charged payment whose result event failed saga processing will not automatically confirm the order or trigger a compensating refund.
 
 ## APIs
 

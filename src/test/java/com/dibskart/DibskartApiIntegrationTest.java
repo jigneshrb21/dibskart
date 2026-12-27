@@ -43,7 +43,8 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(created.quantity()).isEqualTo(3);
         assertThat(created.unitPriceCents()).isEqualTo(4999L);
         assertThat(created.totalPriceCents()).isEqualTo(14997L);
-        assertThat(created.status()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(created.status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
+        assertThat(created.paymentDeadlineAt()).isNotNull();
 
         ResponseEntity<OrderResponse> fetched = restTemplate.getForEntity(
                 baseUrl() + "/api/v1/orders/" + created.id(),

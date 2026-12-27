@@ -15,6 +15,7 @@ import org.testcontainers.utility.DockerImageName;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
         "dibskart.outbox.scheduler-enabled=false",
+        "dibskart.payment.expiry-scheduler-enabled=false",
         "spring.kafka.listener.auto-startup=false",
         "spring.kafka.admin.auto-create=false"
 })
@@ -49,7 +50,9 @@ public abstract class AbstractPostgresIntegrationTest {
 
     @BeforeEach
     void cleanDatabase() {
-        jdbcTemplate.execute("TRUNCATE TABLE order_activity, outbox_events, orders, inventory, products CASCADE");
+        jdbcTemplate.execute(
+                "TRUNCATE TABLE payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products CASCADE"
+        );
     }
 
     protected String baseUrl() {

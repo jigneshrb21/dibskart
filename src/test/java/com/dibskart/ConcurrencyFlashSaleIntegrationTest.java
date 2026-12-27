@@ -90,7 +90,7 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
 
             for (HttpResponse<String> success : successes) {
                 OrderResponse order = objectMapper.readValue(success.body(), OrderResponse.class);
-                assertThat(order.status()).isEqualTo(OrderStatus.CONFIRMED);
+                assertThat(order.status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
                 assertThat(order.quantity()).isEqualTo(1);
             }
 
@@ -115,8 +115,13 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
                 Integer.class,
                 product.id()
         );
+        Integer paymentRequestedOutboxCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE event_type = 'PaymentRequested'",
+                Integer.class
+        );
         assertThat(remainingStock).isZero();
         assertThat(orderCount).isEqualTo(100);
+        assertThat(paymentRequestedOutboxCount).isEqualTo(100);
     }
 
     @Test
@@ -169,7 +174,7 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
                             .withFailMessage("Expected 200 or 201, got %s with body %s", r.statusCode(), r.body())
                             .isIn(200, 201);
                     OrderResponse order = readOrder(r.body());
-                    assertThat(order.status()).isEqualTo(OrderStatus.CONFIRMED);
+                    assertThat(order.status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
                     return order.id();
                 })
                 .collect(Collectors.toSet());

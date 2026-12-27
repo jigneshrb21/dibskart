@@ -7,19 +7,22 @@ import java.util.Set;
 /**
  * Explicit order lifecycle state machine.
  *
- * <p>Phase 1 supports CREATED -> CONFIRMED | CANCELLED.
- * Phase 2 can introduce PENDING_PAYMENT, PAID, and EXPIRED into {@link #ALLOWED_TRANSITIONS}
- * (for example: CREATED -> PENDING_PAYMENT -> PAID -> CONFIRMED, or PENDING_PAYMENT -> EXPIRED).
+ * <p>Phase 3 starts placed orders in {@link #PENDING_PAYMENT} and transitions them to
+ * {@link #CONFIRMED}, {@link #CANCELLED}, or {@link #EXPIRED}.
  */
 public enum OrderStatus {
     CREATED,
+    PENDING_PAYMENT,
     CONFIRMED,
-    CANCELLED;
+    CANCELLED,
+    EXPIRED;
 
     private static final Map<OrderStatus, Set<OrderStatus>> ALLOWED_TRANSITIONS = Map.of(
-            CREATED, EnumSet.of(CONFIRMED, CANCELLED),
+            CREATED, EnumSet.of(PENDING_PAYMENT, CONFIRMED, CANCELLED),
+            PENDING_PAYMENT, EnumSet.of(CONFIRMED, CANCELLED, EXPIRED),
             CONFIRMED, EnumSet.noneOf(OrderStatus.class),
-            CANCELLED, EnumSet.noneOf(OrderStatus.class)
+            CANCELLED, EnumSet.noneOf(OrderStatus.class),
+            EXPIRED, EnumSet.noneOf(OrderStatus.class)
     );
 
     public boolean canTransitionTo(OrderStatus next) {

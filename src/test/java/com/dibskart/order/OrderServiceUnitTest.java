@@ -9,6 +9,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -38,6 +39,7 @@ class OrderServiceUnitTest {
         String key = "idem-replay-key";
         PlaceOrderRequest request = new PlaceOrderRequest(productId, 2);
 
+        Instant deadline = Instant.now().plusSeconds(60);
         OrderEntity committed = new OrderEntity(
                 orderId,
                 productId,
@@ -46,7 +48,8 @@ class OrderServiceUnitTest {
                 3000L,
                 "USD",
                 key,
-                hash(productId, 2)
+                hash(productId, 2),
+                deadline
         );
         committed.confirm();
 
@@ -58,6 +61,7 @@ class OrderServiceUnitTest {
                 3000L,
                 "USD",
                 OrderStatus.CONFIRMED,
+                deadline,
                 committed.getCreatedAt(),
                 committed.getUpdatedAt()
         );
@@ -72,7 +76,7 @@ class OrderServiceUnitTest {
         when(orderTransactionService.findByIdempotencyKey(key))
                 .thenReturn(Optional.empty())
                 .thenReturn(Optional.of(committed));
-        when(orderTransactionService.createAndConfirmOrder(eq(key), any(), eq(request)))
+        when(orderTransactionService.createPendingOrder(eq(key), any(), eq(request)))
                 .thenThrow(dive);
         when(orderTransactionService.toResponse(committed)).thenReturn(mapped);
 
@@ -96,7 +100,7 @@ class OrderServiceUnitTest {
         DataIntegrityViolationException dive = new DataIntegrityViolationException("fk violation", otherConstraint);
 
         when(orderTransactionService.findByIdempotencyKey(key)).thenReturn(Optional.empty());
-        when(orderTransactionService.createAndConfirmOrder(eq(key), any(), eq(request)))
+        when(orderTransactionService.createPendingOrder(eq(key), any(), eq(request)))
                 .thenThrow(dive);
 
         assertThatThrownBy(() -> orderService.placeOrder(key, request))
@@ -112,7 +116,7 @@ class OrderServiceUnitTest {
         DataIntegrityViolationException dive = new DataIntegrityViolationException("generic error");
 
         when(orderTransactionService.findByIdempotencyKey(key)).thenReturn(Optional.empty());
-        when(orderTransactionService.createAndConfirmOrder(eq(key), any(), eq(request)))
+        when(orderTransactionService.createPendingOrder(eq(key), any(), eq(request)))
                 .thenThrow(dive);
 
         assertThatThrownBy(() -> orderService.placeOrder(key, request))

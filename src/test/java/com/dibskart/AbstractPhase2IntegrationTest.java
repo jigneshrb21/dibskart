@@ -4,6 +4,7 @@ import com.dibskart.inventory.AddStockRequest;
 import com.dibskart.inventory.StockResponse;
 import com.dibskart.order.OrderResponse;
 import com.dibskart.order.PlaceOrderRequest;
+import com.dibskart.payment.FakePaymentGateway;
 import com.dibskart.product.CreateProductRequest;
 import com.dibskart.product.ProductResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -86,9 +87,15 @@ public abstract class AbstractPhase2IntegrationTest {
     @Autowired
     protected TestRestTemplate restTemplate;
 
+    @Autowired
+    protected FakePaymentGateway fakePaymentGateway;
+
     @BeforeEach
     void cleanDatabase() {
-        jdbcTemplate.execute("TRUNCATE TABLE order_activity, outbox_events, orders, inventory, products CASCADE");
+        fakePaymentGateway.reset();
+        jdbcTemplate.execute(
+                "TRUNCATE TABLE payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products CASCADE"
+        );
     }
 
     protected String baseUrl() {

@@ -27,8 +27,20 @@ class OrderStatusTest {
     }
 
     @Test
-    void confirmedAndCancelledAreTerminalInPhaseOne() {
-        for (OrderStatus terminal : new OrderStatus[]{OrderStatus.CONFIRMED, OrderStatus.CANCELLED}) {
+    void pendingPaymentCanTransitionToConfirmedCancelledAndExpired() {
+        assertThat(OrderStatus.PENDING_PAYMENT.canTransitionTo(OrderStatus.CONFIRMED)).isTrue();
+        assertThat(OrderStatus.PENDING_PAYMENT.canTransitionTo(OrderStatus.CANCELLED)).isTrue();
+        assertThat(OrderStatus.PENDING_PAYMENT.canTransitionTo(OrderStatus.EXPIRED)).isTrue();
+        assertThat(OrderStatus.PENDING_PAYMENT.transitionTo(OrderStatus.CONFIRMED)).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(OrderStatus.PENDING_PAYMENT.transitionTo(OrderStatus.CANCELLED)).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(OrderStatus.PENDING_PAYMENT.transitionTo(OrderStatus.EXPIRED)).isEqualTo(OrderStatus.EXPIRED);
+        assertThat(OrderStatus.PENDING_PAYMENT.canTransitionTo(OrderStatus.PENDING_PAYMENT)).isFalse();
+        assertThat(OrderStatus.PENDING_PAYMENT.canTransitionTo(OrderStatus.CREATED)).isFalse();
+    }
+
+    @Test
+    void confirmedCancelledAndExpiredAreTerminal() {
+        for (OrderStatus terminal : new OrderStatus[]{OrderStatus.CONFIRMED, OrderStatus.CANCELLED, OrderStatus.EXPIRED}) {
             for (OrderStatus target : OrderStatus.values()) {
                 assertThat(terminal.canTransitionTo(target)).isFalse();
                 assertThatThrownBy(() -> terminal.transitionTo(target))

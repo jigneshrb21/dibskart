@@ -87,6 +87,8 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
 
             assertThat(order1.getStatusCode()).isEqualTo(HttpStatus.CREATED);
             assertThat(order2.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            assertThat(order1.getBody().status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
+            assertThat(order2.getBody().status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
             UUID orderId1 = order1.getBody().id();
             UUID orderId2 = order2.getBody().id();
 
@@ -111,14 +113,14 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
             KAFKA.getDockerClient().unpauseContainerCmd(containerId).exec();
             paused = false;
 
-            awaitCondition(Duration.ofSeconds(20), "outbox events published after Kafka unpauses", () -> {
+            awaitCondition(Duration.ofSeconds(25), "all 6 outbox events published after Kafka unpauses", () -> {
                 Integer published = jdbcTemplate.queryForObject(
                         "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id IN (?, ?) AND status = 'PUBLISHED' AND published_at IS NOT NULL",
                         Integer.class,
                         orderId1,
                         orderId2
                 );
-                return published != null && published == 2;
+                return published != null && published == 6;
             });
 
             awaitCondition(Duration.ofSeconds(15), "order activity recorded after Kafka unpauses", () -> {
@@ -154,7 +156,7 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
         });
 
         String payload = jdbcTemplate.queryForObject(
-                "SELECT payload FROM outbox_events WHERE aggregate_id = ?",
+                "SELECT payload FROM outbox_events WHERE aggregate_id = ? AND event_type = 'OrderConfirmed'",
                 String.class,
                 orderId
         );
@@ -222,20 +224,27 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
             start.countDown();
 
             Set<UUID> orderIds = new java.util.HashSet<>();
+            int createdCount = 0;
             for (Future<ResponseEntity<OrderResponse>> future : futures) {
                 ResponseEntity<OrderResponse> res = future.get();
                 assertThat(res.getStatusCode()).isIn(HttpStatus.CREATED, HttpStatus.OK);
-                assertThat(res.getBody().status()).isEqualTo(OrderStatus.CONFIRMED);
+                if (res.getStatusCode() == HttpStatus.CREATED) {
+                    createdCount++;
+                    assertThat(res.getBody().status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
+                } else {
+                    assertThat(res.getBody().status()).isIn(OrderStatus.PENDING_PAYMENT, OrderStatus.CONFIRMED);
+                }
                 orderIds.add(res.getBody().id());
             }
+            assertThat(createdCount).isEqualTo(1);
             assertThat(orderIds).hasSize(1);
         }
 
         ResponseEntity<OrderResponse> sequentialReplay = placeOrder(product.id(), 1, sharedKey);
         assertThat(sequentialReplay.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(sequentialReplay.getBody().status()).isIn(OrderStatus.PENDING_PAYMENT, OrderStatus.CONFIRMED);
 
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM orders", Integer.class)).isEqualTo(1);
-        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM outbox_events", Integer.class)).isEqualTo(1);
 
         UUID orderId = sequentialReplay.getBody().id();
         awaitCondition(Duration.ofSeconds(15), "single activity recorded for repeated order", () -> {
@@ -246,6 +255,25 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
             );
             return count != null && count == 1;
         });
+
+        awaitCondition(Duration.ofSeconds(10), "all 3 saga outbox events published", () -> {
+            Integer published = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM outbox_events WHERE status = 'PUBLISHED'",
+                    Integer.class
+            );
+            return published != null && published == 3;
+        });
+
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM outbox_events", Integer.class)).isEqualTo(3);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE event_type = 'PaymentRequested'", Integer.class
+        )).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE event_type = 'PaymentSucceeded'", Integer.class
+        )).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE event_type = 'OrderConfirmed'", Integer.class
+        )).isEqualTo(1);
     }
 
     @Test

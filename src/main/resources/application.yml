@@ -60,9 +60,15 @@ dibskart:
     topics:
       order-events: orders.events
       order-events-dlt: orders.events.DLT
+      payment-requests: payments.requests
+      payment-requests-dlt: payments.requests.DLT
+      payment-results: payments.results
+      payment-results-dlt: payments.results.DLT
       partitions: 3
       replicas: 1
     consumer:
+      payment-group-id: dibskart-payment-processor
+      order-saga-group-id: dibskart-order-saga
       retry:
         initial-interval-ms: 1000
         multiplier: 2.0
@@ -76,3 +82,8 @@ dibskart:
     send-timeout-ms: 1500
     retry-initial-backoff-ms: 1000
     retry-max-backoff-ms: 15000
+  payment:
+    timeout-ms: 60000
+    expiry-scheduler-enabled: true
+    expiry-poll-interval-ms: 500
+    expiry-batch-size: 50
