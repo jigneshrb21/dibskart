@@ -13,13 +13,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 @Service
 public class OrderSagaService {
@@ -168,9 +169,14 @@ public class OrderSagaService {
             return 0;
         }
 
-        Map<UUID, UUID> orderUserById = expiredOrders.stream()
-                .collect(Collectors.toMap(OrderEntity::getId, OrderEntity::getUserId));
-        List<UUID> orderIds = expiredOrders.stream().map(OrderEntity::getId).toList();
+        Map<UUID, UUID> orderUserById = new HashMap<>(expiredOrders.size());
+        List<UUID> orderIds = new ArrayList<>(expiredOrders.size());
+        for (OrderEntity order : expiredOrders) {
+            orderIds.add(order.getId());
+            if (order.getUserId() != null) {
+                orderUserById.put(order.getId(), order.getUserId());
+            }
+        }
         List<OrderItemEntity> items = orderItemRepository.findByOrderIdInOrderByOrderIdAscProductIdAsc(orderIds);
 
         releaseResourcesForItems(items, orderUserById);
@@ -179,7 +185,8 @@ public class OrderSagaService {
 
     private void releaseOrderItemsStock(UUID orderId, UUID userId) {
         List<OrderItemEntity> items = orderItemRepository.findByOrderIdOrderByProductIdAsc(orderId);
-        releaseResourcesForItems(items, Map.of(orderId, userId));
+        Map<UUID, UUID> orderUserById = userId != null ? Map.of(orderId, userId) : Map.of();
+        releaseResourcesForItems(items, orderUserById);
     }
 
     private void releaseResourcesForItems(List<OrderItemEntity> items, Map<UUID, UUID> orderUserById) {
