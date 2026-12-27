@@ -34,6 +34,7 @@ class OrderServiceUnitTest {
 
     @Test
     void dataIntegrityViolationOnIdempotencyConstraintReplaysCommittedOrder() {
+        UUID userId = UUID.randomUUID();
         UUID productId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
         String key = "idem-replay-key";
@@ -42,6 +43,7 @@ class OrderServiceUnitTest {
         Instant deadline = Instant.now().plusSeconds(60);
         OrderEntity committed = new OrderEntity(
                 orderId,
+                userId,
                 productId,
                 2,
                 1500L,
@@ -55,6 +57,7 @@ class OrderServiceUnitTest {
 
         OrderResponse mapped = new OrderResponse(
                 orderId,
+                userId,
                 productId,
                 2,
                 1500L,
@@ -73,21 +76,23 @@ class OrderServiceUnitTest {
         );
         DataIntegrityViolationException dive = new DataIntegrityViolationException("constraint violation", hce);
 
-        when(orderTransactionService.findByIdempotencyKey(key))
+        when(orderTransactionService.findByUserIdAndIdempotencyKey(userId, key))
                 .thenReturn(Optional.empty())
                 .thenReturn(Optional.of(committed));
-        when(orderTransactionService.createPendingOrder(eq(key), any(), eq(request)))
+        when(orderTransactionService.createPendingOrder(eq(userId), eq(key), any(), eq(request)))
                 .thenThrow(dive);
         when(orderTransactionService.toResponse(committed)).thenReturn(mapped);
 
-        OrderPlacementResult result = orderService.placeOrder(key, request);
+        OrderPlacementResult result = orderService.placeOrder(userId, key, request);
 
         assertThat(result.created()).isFalse();
         assertThat(result.order().id()).isEqualTo(orderId);
+        assertThat(result.order().userId()).isEqualTo(userId);
     }
 
     @Test
     void dataIntegrityViolationOnDifferentConstraintIsNotTreatedAsReplay() {
+        UUID userId = UUID.randomUUID();
         UUID productId = UUID.randomUUID();
         String key = "idem-other-constraint";
         PlaceOrderRequest request = new PlaceOrderRequest(productId, 1);
@@ -99,37 +104,39 @@ class OrderServiceUnitTest {
         );
         DataIntegrityViolationException dive = new DataIntegrityViolationException("fk violation", otherConstraint);
 
-        when(orderTransactionService.findByIdempotencyKey(key)).thenReturn(Optional.empty());
-        when(orderTransactionService.createPendingOrder(eq(key), any(), eq(request)))
+        when(orderTransactionService.findByUserIdAndIdempotencyKey(userId, key)).thenReturn(Optional.empty());
+        when(orderTransactionService.createPendingOrder(eq(userId), eq(key), any(), eq(request)))
                 .thenThrow(dive);
 
-        assertThatThrownBy(() -> orderService.placeOrder(key, request))
+        assertThatThrownBy(() -> orderService.placeOrder(userId, key, request))
                 .isSameAs(dive);
     }
 
     @Test
     void dataIntegrityViolationWithoutConstraintNameIsRethrown() {
+        UUID userId = UUID.randomUUID();
         UUID productId = UUID.randomUUID();
         String key = "idem-no-constraint-name";
         PlaceOrderRequest request = new PlaceOrderRequest(productId, 1);
 
         DataIntegrityViolationException dive = new DataIntegrityViolationException("generic error");
 
-        when(orderTransactionService.findByIdempotencyKey(key)).thenReturn(Optional.empty());
-        when(orderTransactionService.createPendingOrder(eq(key), any(), eq(request)))
+        when(orderTransactionService.findByUserIdAndIdempotencyKey(userId, key)).thenReturn(Optional.empty());
+        when(orderTransactionService.createPendingOrder(eq(userId), eq(key), any(), eq(request)))
                 .thenThrow(dive);
 
-        assertThatThrownBy(() -> orderService.placeOrder(key, request))
+        assertThatThrownBy(() -> orderService.placeOrder(userId, key, request))
                 .isSameAs(dive);
     }
 
     @Test
     void blankOrOversizedIdempotencyKeyIsRejected() {
+        UUID userId = UUID.randomUUID();
         PlaceOrderRequest request = new PlaceOrderRequest(UUID.randomUUID(), 1);
 
-        assertThatThrownBy(() -> orderService.placeOrder("   ", request))
+        assertThatThrownBy(() -> orderService.placeOrder(userId, "   ", request))
                 .isInstanceOf(InvalidIdempotencyKeyException.class);
-        assertThatThrownBy(() -> orderService.placeOrder("x".repeat(129), request))
+        assertThatThrownBy(() -> orderService.placeOrder(userId, "x".repeat(129), request))
                 .isInstanceOf(InvalidIdempotencyKeyException.class);
     }
 

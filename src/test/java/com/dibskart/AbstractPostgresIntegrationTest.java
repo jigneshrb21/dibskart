@@ -1,19 +1,30 @@
 package com.dibskart;
 
+import com.dibskart.auth.AdminBootstrapService;
+import com.dibskart.auth.AuthResponse;
+import com.dibskart.auth.LoginRequest;
+import com.dibskart.auth.RegisterRequest;
+import com.dibskart.auth.UserResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@TestPropertySource(properties = {
+@org.springframework.test.context.TestPropertySource(properties = {
         "dibskart.outbox.scheduler-enabled=false",
         "dibskart.payment.expiry-scheduler-enabled=false",
         "dibskart.payment.recovery-scheduler-enabled=false",
@@ -23,6 +34,10 @@ import org.testcontainers.utility.DockerImageName;
 public abstract class AbstractPostgresIntegrationTest {
 
     static final DockerImageName POSTGRES_IMAGE = DockerImageName.parse("postgres:16.6-alpine");
+
+    protected static final String TEST_JWT_SECRET = "dibskart-test-jwt-secret-key-at-least-32-bytes!";
+    protected static final String TEST_ADMIN_EMAIL = "admin@dibskart.test";
+    protected static final String TEST_ADMIN_PASSWORD = "AdminTestPassword123!";
 
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(POSTGRES_IMAGE)
             .withDatabaseName("dibskart_test")
@@ -38,6 +53,9 @@ public abstract class AbstractPostgresIntegrationTest {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("dibskart.security.jwt.secret", () -> TEST_JWT_SECRET);
+        registry.add("dibskart.security.bootstrap-admin.email", () -> TEST_ADMIN_EMAIL);
+        registry.add("dibskart.security.bootstrap-admin.password", () -> TEST_ADMIN_PASSWORD);
     }
 
     @LocalServerPort
@@ -49,14 +67,53 @@ public abstract class AbstractPostgresIntegrationTest {
     @Autowired
     protected ObjectMapper objectMapper;
 
+    @Autowired
+    protected TestRestTemplate restTemplate;
+
+    @Autowired
+    protected AdminBootstrapService adminBootstrapService;
+
     @BeforeEach
     void cleanDatabase() {
         jdbcTemplate.execute(
-                "TRUNCATE TABLE payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products CASCADE"
+                "TRUNCATE TABLE payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products, users CASCADE"
         );
+        adminBootstrapService.ensureBootstrapAdmin();
     }
 
     protected String baseUrl() {
         return "http://localhost:" + port;
+    }
+
+    protected AuthResponse login(String email, String password) {
+        ResponseEntity<AuthResponse> response = restTemplate.postForEntity(
+                baseUrl() + "/api/v1/auth/login",
+                new LoginRequest(email, password),
+                AuthResponse.class
+        );
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).isNotNull();
+        return response.getBody();
+    }
+
+    protected String loginAsAdmin() {
+        return login(TEST_ADMIN_EMAIL, TEST_ADMIN_PASSWORD).accessToken();
+    }
+
+    protected AuthResponse registerAndLoginCustomer(String email, String password) {
+        ResponseEntity<UserResponse> registerRes = restTemplate.postForEntity(
+                baseUrl() + "/api/v1/auth/register",
+                new RegisterRequest(email, password),
+                UserResponse.class
+        );
+        assertThat(registerRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        return login(email, password);
+    }
+
+    protected HttpHeaders bearerHeaders(String token) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(token);
+        return headers;
     }
 }

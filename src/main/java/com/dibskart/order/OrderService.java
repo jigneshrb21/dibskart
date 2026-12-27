@@ -16,7 +16,7 @@ public class OrderService {
 
     public static final int MAX_ORDER_QUANTITY = 1_000;
     public static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
-    static final String IDEMPOTENCY_CONSTRAINT_NAME = "uk_orders_idempotency_key";
+    static final String IDEMPOTENCY_CONSTRAINT_NAME = "uk_orders_user_id_idempotency_key";
 
     private final OrderTransactionService orderTransactionService;
 
@@ -24,7 +24,10 @@ public class OrderService {
         this.orderTransactionService = orderTransactionService;
     }
 
-    public OrderPlacementResult placeOrder(String rawIdempotencyKey, PlaceOrderRequest request) {
+    public OrderPlacementResult placeOrder(UUID userId, String rawIdempotencyKey, PlaceOrderRequest request) {
+        if (userId == null) {
+            throw new IllegalArgumentException("Authenticated userId is required");
+        }
         String idempotencyKey = normalizeAndValidateIdempotencyKey(rawIdempotencyKey);
         if (request.quantity() < 1 || request.quantity() > MAX_ORDER_QUANTITY) {
             throw new IllegalArgumentException("Order quantity out of allowed bounds: " + request.quantity());
@@ -32,26 +35,34 @@ public class OrderService {
 
         String requestHash = computeRequestHash(request.productId(), request.quantity());
 
-        Optional<OrderEntity> existing = orderTransactionService.findByIdempotencyKey(idempotencyKey);
+        Optional<OrderEntity> existing = orderTransactionService.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
         if (existing.isPresent()) {
             return new OrderPlacementResult(verifyAndMapReplay(existing.get(), idempotencyKey, requestHash), false);
         }
 
         try {
-            OrderResponse created = orderTransactionService.createPendingOrder(idempotencyKey, requestHash, request);
+            OrderResponse created = orderTransactionService.createPendingOrder(
+                    userId,
+                    idempotencyKey,
+                    requestHash,
+                    request
+            );
             return new OrderPlacementResult(created, true);
         } catch (DataIntegrityViolationException ex) {
             if (!ConstraintViolations.hasConstraint(ex, IDEMPOTENCY_CONSTRAINT_NAME)) {
                 throw ex;
             }
-            OrderEntity committed = orderTransactionService.findByIdempotencyKey(idempotencyKey)
+            OrderEntity committed = orderTransactionService.findByUserIdAndIdempotencyKey(userId, idempotencyKey)
                     .orElseThrow(() -> ex);
             return new OrderPlacementResult(verifyAndMapReplay(committed, idempotencyKey, requestHash), false);
         }
     }
 
-    public OrderResponse getOrder(UUID orderId) {
-        return orderTransactionService.getOrder(orderId);
+    public OrderResponse getOrder(UUID userId, UUID orderId) {
+        if (userId == null) {
+            throw new IllegalArgumentException("Authenticated userId is required");
+        }
+        return orderTransactionService.getOrder(userId, orderId);
     }
 
     private OrderResponse verifyAndMapReplay(OrderEntity existing, String idempotencyKey, String requestHash) {

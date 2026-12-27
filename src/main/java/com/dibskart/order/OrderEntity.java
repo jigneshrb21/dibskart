@@ -19,6 +19,9 @@ class OrderEntity {
     @Column(name = "id", nullable = false, updatable = false)
     private UUID id;
 
+    @Column(name = "user_id", updatable = false)
+    private UUID userId;
+
     @Column(name = "product_id", nullable = false, updatable = false)
     private UUID productId;
 
@@ -58,6 +61,7 @@ class OrderEntity {
 
     OrderEntity(
             UUID id,
+            UUID userId,
             UUID productId,
             int quantity,
             long unitPriceCents,
@@ -69,6 +73,7 @@ class OrderEntity {
     ) {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         this.id = id;
+        this.userId = userId;
         this.productId = productId;
         this.quantity = quantity;
         this.unitPriceCents = unitPriceCents;
@@ -93,6 +98,10 @@ class OrderEntity {
 
     UUID getId() {
         return id;
+    }
+
+    UUID getUserId() {
+        return userId;
     }
 
     UUID getProductId() {

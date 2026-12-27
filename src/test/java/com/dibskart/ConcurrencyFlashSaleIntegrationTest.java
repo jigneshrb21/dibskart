@@ -38,8 +38,10 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
     @Test
     void fiveHundredConcurrentOrdersForOneHundredUnitsProduceExactResultsWithoutTimeoutsOrServerErrors()
             throws Exception {
-        ProductResponse product = createProductViaHttp("FLASH-500-100", "Flash Phone", 50_000L, "USD");
-        addStockViaHttp(product.id(), 100);
+        String adminToken = loginAsAdmin();
+        String customerToken = registerAndLoginCustomer("flash-buyer@dibskart.test", "StrongPass123!").accessToken();
+        ProductResponse product = createProductViaHttp("FLASH-500-100", "Flash Phone", 50_000L, "USD", adminToken);
+        addStockViaHttp(product.id(), 100, adminToken);
 
         int totalRequests = 500;
         int workerThreads = 200;
@@ -58,6 +60,7 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
                             .uri(URI.create("http://127.0.0.1:" + port + "/api/v1/orders"))
                             .timeout(Duration.ofSeconds(30))
                             .header("Content-Type", "application/json")
+                            .header("Authorization", "Bearer " + customerToken)
                             .header("Idempotency-Key", idempotencyKey)
                             .POST(HttpRequest.BodyPublishers.ofString(payload))
                             .build();
@@ -126,12 +129,15 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
 
     @Test
     void concurrentRequestsWithSameIdempotencyKeyCreateSingleOrder() throws Exception {
-        ProductResponse product = createProductViaHttp("IDEM-CONCURRENT-10", "Watch", 15_000L, "USD");
-        addStockViaHttp(product.id(), 10);
+        String adminToken = loginAsAdmin();
+        String customerToken = registerAndLoginCustomer("idem-buyer-1@dibskart.test", "StrongPass123!").accessToken();
+        ProductResponse product = createProductViaHttp("IDEM-CONCURRENT-10", "Watch", 15_000L, "USD", adminToken);
+        addStockViaHttp(product.id(), 10, adminToken);
 
         int concurrentCalls = 20;
         String sharedKey = "concurrent-same-key-10";
-        List<HttpResponse<String>> responses = fireConcurrentOrdersWithSameKey(product.id(), 1, sharedKey, concurrentCalls);
+        List<HttpResponse<String>> responses =
+                fireConcurrentOrdersWithSameKey(product.id(), 1, sharedKey, concurrentCalls, customerToken);
 
         assertThat(responses).hasSize(concurrentCalls);
         Set<UUID> orderIds = responses.stream()
@@ -160,12 +166,15 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
     @Test
     void stockIsOneAndConcurrentRequestsWithSameKeyAllGetSameOrderWithoutInsufficientStockError()
             throws Exception {
-        ProductResponse product = createProductViaHttp("IDEM-STOCK-ONE", "Last Unit Console", 40_000L, "USD");
-        addStockViaHttp(product.id(), 1);
+        String adminToken = loginAsAdmin();
+        String customerToken = registerAndLoginCustomer("idem-buyer-2@dibskart.test", "StrongPass123!").accessToken();
+        ProductResponse product = createProductViaHttp("IDEM-STOCK-ONE", "Last Unit Console", 40_000L, "USD", adminToken);
+        addStockViaHttp(product.id(), 1, adminToken);
 
         int concurrentCalls = 25;
         String sharedKey = "concurrent-same-key-stock-one";
-        List<HttpResponse<String>> responses = fireConcurrentOrdersWithSameKey(product.id(), 1, sharedKey, concurrentCalls);
+        List<HttpResponse<String>> responses =
+                fireConcurrentOrdersWithSameKey(product.id(), 1, sharedKey, concurrentCalls, customerToken);
 
         assertThat(responses).hasSize(concurrentCalls);
         Set<UUID> orderIds = responses.stream()
@@ -199,7 +208,8 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
             UUID productId,
             int quantity,
             String idempotencyKey,
-            int concurrentCalls
+            int concurrentCalls,
+            String customerToken
     ) throws Exception {
         String payload = objectMapper.writeValueAsString(new PlaceOrderRequest(productId, quantity));
         CountDownLatch readyLatch = new CountDownLatch(concurrentCalls);
@@ -213,6 +223,7 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
                             .uri(URI.create("http://127.0.0.1:" + port + "/api/v1/orders"))
                             .timeout(Duration.ofSeconds(30))
                             .header("Content-Type", "application/json")
+                            .header("Authorization", "Bearer " + customerToken)
                             .header("Idempotency-Key", idempotencyKey)
                             .POST(HttpRequest.BodyPublishers.ofString(payload))
                             .build();
@@ -234,8 +245,13 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
         }
     }
 
-    private ProductResponse createProductViaHttp(String sku, String name, long priceCents, String currency)
-            throws Exception {
+    private ProductResponse createProductViaHttp(
+            String sku,
+            String name,
+            long priceCents,
+            String currency,
+            String adminToken
+    ) throws Exception {
         String body = objectMapper.writeValueAsString(
                 new CreateProductRequest(sku, name, "Flash sale product", priceCents, currency)
         );
@@ -243,6 +259,7 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
                 .uri(URI.create(baseUrl() + "/api/v1/products"))
                 .timeout(Duration.ofSeconds(10))
                 .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + adminToken)
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
@@ -250,12 +267,13 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
         return objectMapper.readValue(response.body(), ProductResponse.class);
     }
 
-    private StockResponse addStockViaHttp(UUID productId, int quantity) throws Exception {
+    private StockResponse addStockViaHttp(UUID productId, int quantity, String adminToken) throws Exception {
         String body = objectMapper.writeValueAsString(new AddStockRequest(quantity));
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl() + "/api/v1/inventory/" + productId + "/stock"))
                 .timeout(Duration.ofSeconds(10))
                 .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + adminToken)
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());

@@ -24,21 +24,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
 
-    @Autowired
-    private TestRestTemplate restTemplate;
-
     @Test
     void fullOrderFlowSucceedsAndUpdatesStockAtomically() {
-        ProductResponse product = createProduct("SKU-FLASH-01", "Flash Gadget", 4999L, "usd");
+        String adminToken = loginAsAdmin();
+        var customer = registerAndLoginCustomer("buyer-flow@dibskart.test", "StrongPass123!");
+
+        ProductResponse product = createProduct("SKU-FLASH-01", "Flash Gadget", 4999L, "usd", adminToken);
         assertThat(product.currency()).isEqualTo("USD");
 
-        StockResponse stock = addStock(product.id(), 10);
+        StockResponse stock = addStock(product.id(), 10, adminToken);
         assertThat(stock.availableQuantity()).isEqualTo(10);
 
-        ResponseEntity<OrderResponse> orderRes = placeOrder(product.id(), 3, "order-key-1");
+        ResponseEntity<OrderResponse> orderRes = placeOrder(product.id(), 3, "order-key-1", customer.accessToken());
         assertThat(orderRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         OrderResponse created = orderRes.getBody();
         assertThat(created).isNotNull();
+        assertThat(created.userId()).isEqualTo(customer.user().id());
         assertThat(created.productId()).isEqualTo(product.id());
         assertThat(created.quantity()).isEqualTo(3);
         assertThat(created.unitPriceCents()).isEqualTo(4999L);
@@ -46,8 +47,10 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(created.status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
         assertThat(created.paymentDeadlineAt()).isNotNull();
 
-        ResponseEntity<OrderResponse> fetched = restTemplate.getForEntity(
+        ResponseEntity<OrderResponse> fetched = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders/" + created.id(),
+                HttpMethod.GET,
+                new HttpEntity<>(bearerHeaders(customer.accessToken())),
                 OrderResponse.class
         );
         assertThat(fetched.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -63,20 +66,22 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Test
     void missingOrBlankIdempotencyKeyReturnsConsistentBadRequest() {
-        ProductResponse product = createProduct("SKU-VAL-01", "Item", 1000L, "USD");
+        String adminToken = loginAsAdmin();
+        String customerToken = registerAndLoginCustomer("buyer-val@dibskart.test", "StrongPass123!").accessToken();
+        ProductResponse product = createProduct("SKU-VAL-01", "Item", 1000L, "USD", adminToken);
         PlaceOrderRequest request = new PlaceOrderRequest(product.id(), 1);
 
-        ResponseEntity<ApiError> missingHeader = restTemplate.postForEntity(
+        ResponseEntity<ApiError> missingHeader = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
-                request,
+                HttpMethod.POST,
+                new HttpEntity<>(request, bearerHeaders(customerToken)),
                 ApiError.class
         );
         assertThat(missingHeader.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(missingHeader.getBody()).isNotNull();
         assertThat(missingHeader.getBody().code()).isEqualTo("MISSING_HEADER");
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpHeaders headers = bearerHeaders(customerToken);
         headers.set("Idempotency-Key", "   ");
         ResponseEntity<ApiError> blankHeader = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
@@ -91,27 +96,31 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Test
     void quantityBoundsAndStockOverflowAreRejected() {
-        ProductResponse product = createProduct("SKU-OVF-01", "Overflow Item", 1000L, "USD");
+        String adminToken = loginAsAdmin();
+        String customerToken = registerAndLoginCustomer("buyer-ovf@dibskart.test", "StrongPass123!").accessToken();
+        ProductResponse product = createProduct("SKU-OVF-01", "Overflow Item", 1000L, "USD", adminToken);
 
-        ResponseEntity<ApiError> tooManyStock = restTemplate.postForEntity(
+        ResponseEntity<ApiError> tooManyStock = restTemplate.exchange(
                 baseUrl() + "/api/v1/inventory/" + product.id() + "/stock",
-                new AddStockRequest(1_000_001),
+                HttpMethod.POST,
+                new HttpEntity<>(new AddStockRequest(1_000_001), bearerHeaders(adminToken)),
                 ApiError.class
         );
         assertThat(tooManyStock.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(tooManyStock.getBody()).isNotNull();
         assertThat(tooManyStock.getBody().code()).isEqualTo("VALIDATION_ERROR");
 
-        addStock(product.id(), 10);
+        addStock(product.id(), 10, adminToken);
         jdbcTemplate.update(
                 "UPDATE inventory SET available_quantity = ? WHERE product_id = ?",
                 Integer.MAX_VALUE - 5,
                 product.id()
         );
 
-        ResponseEntity<ApiError> overflow = restTemplate.postForEntity(
+        ResponseEntity<ApiError> overflow = restTemplate.exchange(
                 baseUrl() + "/api/v1/inventory/" + product.id() + "/stock",
-                new AddStockRequest(10),
+                HttpMethod.POST,
+                new HttpEntity<>(new AddStockRequest(10), bearerHeaders(adminToken)),
                 ApiError.class
         );
         assertThat(overflow.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -125,8 +134,7 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         );
         assertThat(stockAfterOverflowAttempt).isEqualTo(Integer.MAX_VALUE - 5);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpHeaders headers = bearerHeaders(customerToken);
         headers.set("Idempotency-Key", "too-large-order");
         ResponseEntity<ApiError> tooManyOrder = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
@@ -141,11 +149,12 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Test
     void insufficientStockRollsBackOrderAndAllowsRetryAfterRestock() {
-        ProductResponse product = createProduct("SKU-FAIL-01", "Limited Item", 2000L, "USD");
-        addStock(product.id(), 1);
+        String adminToken = loginAsAdmin();
+        String customerToken = registerAndLoginCustomer("buyer-fail@dibskart.test", "StrongPass123!").accessToken();
+        ProductResponse product = createProduct("SKU-FAIL-01", "Limited Item", 2000L, "USD", adminToken);
+        addStock(product.id(), 1, adminToken);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpHeaders headers = bearerHeaders(customerToken);
         headers.set("Idempotency-Key", "failed-then-retried-key");
 
         ResponseEntity<ApiError> failed = restTemplate.exchange(
@@ -167,21 +176,23 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(orderCount).isZero();
         assertThat(stockCount).isEqualTo(1);
 
-        addStock(product.id(), 1);
-        ResponseEntity<OrderResponse> retryAfterRestock = placeOrder(product.id(), 2, "failed-then-retried-key");
+        addStock(product.id(), 1, adminToken);
+        ResponseEntity<OrderResponse> retryAfterRestock =
+                placeOrder(product.id(), 2, "failed-then-retried-key", customerToken);
         assertThat(retryAfterRestock.getStatusCode()).isEqualTo(HttpStatus.CREATED);
     }
 
     @Test
     void reusingIdempotencyKeyWithDifferentPayloadReturnsUnprocessableEntity() {
-        ProductResponse product = createProduct("SKU-IDEM-01", "Idem Item", 1000L, "USD");
-        addStock(product.id(), 10);
+        String adminToken = loginAsAdmin();
+        String customerToken = registerAndLoginCustomer("buyer-idem@dibskart.test", "StrongPass123!").accessToken();
+        ProductResponse product = createProduct("SKU-IDEM-01", "Idem Item", 1000L, "USD", adminToken);
+        addStock(product.id(), 10, adminToken);
 
-        ResponseEntity<OrderResponse> first = placeOrder(product.id(), 1, "shared-key");
+        ResponseEntity<OrderResponse> first = placeOrder(product.id(), 1, "shared-key", customerToken);
         assertThat(first.getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpHeaders headers = bearerHeaders(customerToken);
         headers.set("Idempotency-Key", "shared-key");
         ResponseEntity<ApiError> mismatch = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
@@ -197,8 +208,11 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Test
     void missingOrderReturnsNotFound() {
-        ResponseEntity<ApiError> response = restTemplate.getForEntity(
+        String customerToken = registerAndLoginCustomer("buyer-404@dibskart.test", "StrongPass123!").accessToken();
+        ResponseEntity<ApiError> response = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders/" + UUID.randomUUID(),
+                HttpMethod.GET,
+                new HttpEntity<>(bearerHeaders(customerToken)),
                 ApiError.class
         );
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -206,10 +220,18 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(response.getBody().code()).isEqualTo("ORDER_NOT_FOUND");
     }
 
-    private ProductResponse createProduct(String sku, String name, long priceCents, String currency) {
-        ResponseEntity<ProductResponse> response = restTemplate.postForEntity(
+    private ProductResponse createProduct(
+            String sku,
+            String name,
+            long priceCents,
+            String currency,
+            String adminToken
+    ) {
+        ResponseEntity<ProductResponse> response = restTemplate.exchange(
                 baseUrl() + "/api/v1/products",
-                new CreateProductRequest(sku, name, "Flash sale item", priceCents, currency),
+                HttpMethod.POST,
+                new HttpEntity<>(new CreateProductRequest(sku, name, "Flash sale item", priceCents, currency),
+                        bearerHeaders(adminToken)),
                 ProductResponse.class
         );
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
@@ -217,10 +239,11 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         return response.getBody();
     }
 
-    private StockResponse addStock(UUID productId, int quantity) {
-        ResponseEntity<StockResponse> response = restTemplate.postForEntity(
+    private StockResponse addStock(UUID productId, int quantity, String adminToken) {
+        ResponseEntity<StockResponse> response = restTemplate.exchange(
                 baseUrl() + "/api/v1/inventory/" + productId + "/stock",
-                new AddStockRequest(quantity),
+                HttpMethod.POST,
+                new HttpEntity<>(new AddStockRequest(quantity), bearerHeaders(adminToken)),
                 StockResponse.class
         );
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -228,9 +251,13 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         return response.getBody();
     }
 
-    private ResponseEntity<OrderResponse> placeOrder(UUID productId, int quantity, String idempotencyKey) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+    private ResponseEntity<OrderResponse> placeOrder(
+            UUID productId,
+            int quantity,
+            String idempotencyKey,
+            String customerToken
+    ) {
+        HttpHeaders headers = bearerHeaders(customerToken);
         headers.set("Idempotency-Key", idempotencyKey);
         return restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",

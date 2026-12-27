@@ -10,15 +10,17 @@ import java.util.UUID;
 
 interface OrderRepository extends JpaRepository<OrderEntity, UUID> {
 
-    Optional<OrderEntity> findByIdempotencyKey(String idempotencyKey);
+    Optional<OrderEntity> findByUserIdAndIdempotencyKey(UUID userId, String idempotencyKey);
+
+    Optional<OrderEntity> findByIdAndUserId(UUID id, UUID userId);
 
     @Query(nativeQuery = true, value = """
             INSERT INTO orders (
-                id, product_id, quantity, unit_price_cents, total_price_cents,
+                id, user_id, product_id, quantity, unit_price_cents, total_price_cents,
                 currency, status, idempotency_key, request_hash,
                 created_at, updated_at, payment_deadline_at
             ) VALUES (
-                :id, :productId, :quantity, :unitPriceCents, :totalPriceCents,
+                :id, :userId, :productId, :quantity, :unitPriceCents, :totalPriceCents,
                 :currency, 'PENDING_PAYMENT', :idempotencyKey, :requestHash,
                 NOW(), NOW(), NOW() + (:paymentTimeoutMs * INTERVAL '1 millisecond')
             )
@@ -26,6 +28,7 @@ interface OrderRepository extends JpaRepository<OrderEntity, UUID> {
             """)
     OrderEntity insertPendingOrder(
             @Param("id") UUID id,
+            @Param("userId") UUID userId,
             @Param("productId") UUID productId,
             @Param("quantity") int quantity,
             @Param("unitPriceCents") long unitPriceCents,

@@ -5,6 +5,7 @@ import java.util.UUID;
 
 public record OrderResponse(
         UUID id,
+        UUID userId,
         UUID productId,
         int quantity,
         long unitPriceCents,

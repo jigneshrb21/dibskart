@@ -93,3 +93,11 @@ dibskart:
     recovery-poll-interval-ms: 5000
     processing-recovery-age-ms: 30000
     recovery-batch-size: 50
+  security:
+    jwt:
+      secret: ${JWT_SECRET}
+      issuer: dibskart
+      expiration-seconds: ${JWT_EXPIRATION_SECONDS:900}
+    bootstrap-admin:
+      email: ${BOOTSTRAP_ADMIN_EMAIL:}
+      password: ${BOOTSTRAP_ADMIN_PASSWORD:}

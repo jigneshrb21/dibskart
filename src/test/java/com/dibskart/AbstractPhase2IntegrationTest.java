@@ -1,5 +1,10 @@
 package com.dibskart;
 
+import com.dibskart.auth.AdminBootstrapService;
+import com.dibskart.auth.AuthResponse;
+import com.dibskart.auth.LoginRequest;
+import com.dibskart.auth.RegisterRequest;
+import com.dibskart.auth.UserResponse;
 import com.dibskart.inventory.AddStockRequest;
 import com.dibskart.inventory.StockResponse;
 import com.dibskart.order.OrderResponse;
@@ -48,6 +53,12 @@ public abstract class AbstractPhase2IntegrationTest {
     static final DockerImageName POSTGRES_IMAGE = DockerImageName.parse("postgres:16.6-alpine");
     static final DockerImageName KAFKA_IMAGE = DockerImageName.parse("apache/kafka:3.8.1");
 
+    protected static final String TEST_JWT_SECRET = "dibskart-test-jwt-secret-key-at-least-32-bytes!";
+    protected static final String TEST_ADMIN_EMAIL = "admin@dibskart.test";
+    protected static final String TEST_ADMIN_PASSWORD = "AdminTestPassword123!";
+    private static final String DEFAULT_CUSTOMER_EMAIL = "customer@dibskart.test";
+    private static final String DEFAULT_CUSTOMER_PASSWORD = "CustomerPassword123!";
+
     protected static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(POSTGRES_IMAGE)
             .withDatabaseName("dibskart_test")
             .withUsername("dibskart_test")
@@ -73,6 +84,9 @@ public abstract class AbstractPhase2IntegrationTest {
         registry.add("dibskart.kafka.consumer.retry.multiplier", () -> "2.0");
         registry.add("dibskart.kafka.consumer.retry.max-interval-ms", () -> "2000");
         registry.add("dibskart.kafka.consumer.retry.max-retries", () -> "3");
+        registry.add("dibskart.security.jwt.secret", () -> TEST_JWT_SECRET);
+        registry.add("dibskart.security.bootstrap-admin.email", () -> TEST_ADMIN_EMAIL);
+        registry.add("dibskart.security.bootstrap-admin.password", () -> TEST_ADMIN_PASSWORD);
     }
 
     @LocalServerPort
@@ -90,31 +104,80 @@ public abstract class AbstractPhase2IntegrationTest {
     @Autowired
     protected FakePaymentGateway fakePaymentGateway;
 
+    @Autowired
+    protected AdminBootstrapService adminBootstrapService;
+
+    private volatile String cachedDefaultCustomerToken;
+
     @BeforeEach
     void cleanDatabase() {
         fakePaymentGateway.reset();
+        cachedDefaultCustomerToken = null;
         jdbcTemplate.execute(
-                "TRUNCATE TABLE payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products CASCADE"
+                "TRUNCATE TABLE payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products, users CASCADE"
         );
+        adminBootstrapService.ensureBootstrapAdmin();
     }
 
     protected String baseUrl() {
         return "http://localhost:" + port;
     }
 
+    protected AuthResponse login(String email, String password) {
+        ResponseEntity<AuthResponse> response = restTemplate.postForEntity(
+                baseUrl() + "/api/v1/auth/login",
+                new LoginRequest(email, password),
+                AuthResponse.class
+        );
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).isNotNull();
+        return response.getBody();
+    }
+
+    protected String loginAsAdmin() {
+        return login(TEST_ADMIN_EMAIL, TEST_ADMIN_PASSWORD).accessToken();
+    }
+
+    protected AuthResponse registerAndLoginCustomer(String email, String password) {
+        ResponseEntity<UserResponse> registerRes = restTemplate.postForEntity(
+                baseUrl() + "/api/v1/auth/register",
+                new RegisterRequest(email, password),
+                UserResponse.class
+        );
+        assertThat(registerRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        return login(email, password);
+    }
+
+    protected synchronized String getOrCreateDefaultCustomerToken() {
+        if (cachedDefaultCustomerToken == null) {
+            cachedDefaultCustomerToken = registerAndLoginCustomer(
+                    DEFAULT_CUSTOMER_EMAIL,
+                    DEFAULT_CUSTOMER_PASSWORD
+            ).accessToken();
+        }
+        return cachedDefaultCustomerToken;
+    }
+
     protected ProductResponse createProductAndAddStock(String sku, int stock) {
-        ResponseEntity<ProductResponse> prodRes = restTemplate.postForEntity(
+        String adminToken = loginAsAdmin();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(adminToken);
+
+        ResponseEntity<ProductResponse> prodRes = restTemplate.exchange(
                 baseUrl() + "/api/v1/products",
-                new CreateProductRequest(sku, "Product " + sku, "Flash item", 2500L, "USD"),
+                HttpMethod.POST,
+                new HttpEntity<>(new CreateProductRequest(sku, "Product " + sku, "Flash item", 2500L, "USD"), headers),
                 ProductResponse.class
         );
         assertThat(prodRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         ProductResponse product = prodRes.getBody();
         assertThat(product).isNotNull();
 
-        ResponseEntity<StockResponse> stockRes = restTemplate.postForEntity(
+        ResponseEntity<StockResponse> stockRes = restTemplate.exchange(
                 baseUrl() + "/api/v1/inventory/" + product.id() + "/stock",
-                new AddStockRequest(stock),
+                HttpMethod.POST,
+                new HttpEntity<>(new AddStockRequest(stock), headers),
                 StockResponse.class
         );
         assertThat(stockRes.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -122,8 +185,18 @@ public abstract class AbstractPhase2IntegrationTest {
     }
 
     protected ResponseEntity<OrderResponse> placeOrder(UUID productId, int quantity, String idempotencyKey) {
+        return placeOrder(productId, quantity, idempotencyKey, getOrCreateDefaultCustomerToken());
+    }
+
+    protected ResponseEntity<OrderResponse> placeOrder(
+            UUID productId,
+            int quantity,
+            String idempotencyKey,
+            String bearerToken
+    ) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(bearerToken);
         headers.set("Idempotency-Key", idempotencyKey);
         return restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",

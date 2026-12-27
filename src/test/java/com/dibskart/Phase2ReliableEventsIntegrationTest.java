@@ -198,6 +198,7 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(getOrCreateDefaultCustomerToken());
         headers.set("Idempotency-Key", "insufficient-stock-key");
         ResponseEntity<ApiError> failed = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",

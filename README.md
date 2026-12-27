@@ -1,13 +1,14 @@
-# Dibskart (Phase 1, Phase 2 & Phase 3)
+# Dibskart (Phase 1, Phase 2, Phase 3 & Phase 4)
 
 Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular monolith backed by PostgreSQL, Flyway, and Apache Kafka (KRaft).
 
 ## Architecture
 
 - **Modules**:
-  - `com.dibskart.product` — Product creation and lookup (`ProductLookupService`).
-  - `com.dibskart.inventory` — Stock addition, atomic conditional PostgreSQL stock deduction, and compensating stock release (`InventoryService`).
-  - `com.dibskart.order` — Order placement, retrieval, idempotency enforcement (`uk_orders_idempotency_key`), `OrderStatus` state machine (`PENDING_PAYMENT -> CONFIRMED | CANCELLED | EXPIRED`), `OrderSagaService` (conditional transitions with PostgreSQL clock deadline enforcement), and `OrderExpiryScheduler`.
+  - `com.dibskart.auth` — User registration (`CUSTOMER` only), BCrypt password hashing, short-lived HS256 JWT issuance, Spring Security OAuth2 Resource Server JWT validation (`signature`, `iss`, required `exp`), stateless `ApiError` responses for `401`/`403`, and startup `ADMIN` seeding from environment variables.
+  - `com.dibskart.product` — Product creation (`ADMIN` only) and lookup (`ProductLookupService`).
+  - `com.dibskart.inventory` — Stock addition (`ADMIN` only), atomic conditional PostgreSQL stock deduction, and compensating stock release (`InventoryService`).
+  - `com.dibskart.order` — Authenticated order placement scoped to the JWT subject (`user_id`), per-user idempotency (`uk_orders_user_id_idempotency_key`), owner-scoped order lookup (`404` for other users' orders), `OrderStatus` state machine (`PENDING_PAYMENT -> CONFIRMED | CANCELLED | EXPIRED`), `OrderSagaService`, and `OrderExpiryScheduler`.
   - `com.dibskart.payment` — Simulated payment processor consuming `payments.requests` (`PaymentRequested`, `PaymentRefundRequested`), calling `PaymentGateway` (`FakePaymentGateway`) outside any database transaction with idempotency keys, saving `payments` / `payment_refunds`, publishing `PaymentSucceeded` / `PaymentFailed` via the outbox, and running `PaymentRecoveryScheduler` to recover stale `PROCESSING` payments and refunds.
   - `com.dibskart.outbox` — Transactional outbox (`outbox_events`), multi-instance safe lease claiming (`FOR UPDATE SKIP LOCKED` + `locked_by` ownership fencing), and event-type topic routing (`payments.requests`, `payments.results`, and `orders.events` exclusively for `OrderConfirmed`).
   - `com.dibskart.activity` — Kafka consumer recording idempotent order activity (`order_activity` with `ON CONFLICT (event_id) DO NOTHING`), routing malformed/invalid messages straight to the matching `.DLT` topic and retrying transient/database errors with exponential backoff.
@@ -21,30 +22,57 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
 
 ## APIs
 
-- `POST /api/v1/products` — Create a product (`sku`, `name`, `description`, `priceCents`, `currency`).
-- `POST /api/v1/inventory/{productId}/stock` — Add stock (`1..1,000,000` per request, guarded against integer overflow).
-- `POST /api/v1/orders` — Place an order (`1..1,000` units per request). Requires `Idempotency-Key` header. Returns `201 Created` for new orders and `200 OK` on idempotent replay.
-- `GET /api/v1/orders/{orderId}` — Fetch order details.
-
-## Known Phase 1 Limitations
-
-1. **Add stock is not idempotent**: `POST /api/v1/inventory/{productId}/stock` does not take an `Idempotency-Key`; retrying a stock addition request adds the quantity again.
-2. **Failed orders do not save their idempotency key**: When an order placement fails (for example, due to `INSUFFICIENT_STOCK` or validation errors), the database transaction rolls back and the `Idempotency-Key` is not persisted, so retrying later with the same key will re-attempt order creation.
+- `POST /api/v1/auth/register` — Public customer registration (`email`, `password` 8 chars..72 UTF-8 bytes). Always creates `CUSTOMER`.
+- `POST /api/v1/auth/login` — Public login (`email`, `password`). Returns a short-lived Bearer JWT.
+- `POST /api/v1/products` — Create a product (`ADMIN` role required).
+- `POST /api/v1/inventory/{productId}/stock` — Add stock (`ADMIN` role required; `1..1,000,000` per request, guarded against integer overflow).
+- `POST /api/v1/orders` — Place an order for the authenticated JWT user (`1..1,000` units per request). Requires `Idempotency-Key` header (unique per user). Returns `201 Created` for new orders and `200 OK` on idempotent replay.
+- `GET /api/v1/orders/{orderId}` — Fetch order details belonging to the authenticated JWT user (`404` if missing or owned by another user).
 
 ## Local Setup
 
-1. Copy `.env.example` to `.env` and fill in local credentials:
+1. Copy `.env.example` to `.env` and fill in local credentials, a strong `JWT_SECRET` (at least 32 bytes), and `BOOTSTRAP_ADMIN_PASSWORD`:
    ```bash
    cp .env.example .env
    ```
+   Required security environment variables (no defaults in code):
+   - `JWT_SECRET` — HS256 signing key (at least 32 UTF-8 bytes).
+   - `JWT_EXPIRATION_SECONDS` — Access token lifetime in seconds (e.g. `900`).
+   - `BOOTSTRAP_ADMIN_EMAIL` — Email for the initial `ADMIN` account.
+   - `BOOTSTRAP_ADMIN_PASSWORD` — Password for the initial `ADMIN` account (8 chars..72 UTF-8 bytes).
 2. Start PostgreSQL (`postgres:16.6-alpine`) and Kafka KRaft (`apache/kafka:3.8.1`):
    ```bash
    docker compose --env-file .env up -d
    ```
-3. Run the application with environment variables loaded from `.env` (or export `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`):
+3. Run the application with environment variables loaded from `.env`:
    ```bash
    mvn spring-boot:run
    ```
+
+## Example Requests
+
+Register a customer:
+```bash
+curl -s -X POST http://localhost:8080/api/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"alice@example.com","password":"StrongPassword123!"}'
+```
+
+Log in as customer (or bootstrap admin) to get a Bearer JWT:
+```bash
+TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"alice@example.com","password":"StrongPassword123!"}' | jq -r .accessToken)
+```
+
+Place an order with the customer JWT:
+```bash
+curl -s -X POST http://localhost:8080/api/v1/orders \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: checkout-1" \
+  -d '{"productId":"<product-uuid>","quantity":2}'
+```
 
 ## Tests
 
