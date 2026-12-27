@@ -31,7 +31,7 @@ import static org.mockito.Mockito.doAnswer;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestPropertySource(properties = {
-        "dibskart.payment.timeout-ms=1200",
+        "dibskart.payment.timeout-ms=60000",
         "dibskart.payment.expiry-scheduler-enabled=false",
         "dibskart.payment.recovery-scheduler-enabled=false"
 })

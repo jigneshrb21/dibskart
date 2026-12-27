@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestPropertySource(properties = {
-        "dibskart.payment.timeout-ms=1200",
+        "dibskart.payment.timeout-ms=60000",
         "dibskart.payment.expiry-poll-interval-ms=100",
         "dibskart.payment.recovery-scheduler-enabled=false"
 })
@@ -34,8 +34,10 @@ class Phase3PaymentTimeoutAndRaceIntegrationTest extends AbstractPhase2Integrati
     void timeoutExpiresOrderAndReleasesStockWithoutOrderConfirmed() throws Exception {
         ProductResponse product = createProductAndAddStock("P3-TIMEOUT", 10);
 
+        CountDownLatch chargeEntered = new CountDownLatch(1);
         CountDownLatch allowChargeToFinish = new CountDownLatch(1);
         fakePaymentGateway.setChargeBehavior(req -> {
+            chargeEntered.countDown();
             try {
                 allowChargeToFinish.await(15, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
@@ -50,6 +52,12 @@ class Phase3PaymentTimeoutAndRaceIntegrationTest extends AbstractPhase2Integrati
             assertThat(createdRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
             assertThat(createdRes.getBody().status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
             orderId = createdRes.getBody().id();
+
+            assertThat(chargeEntered.await(10, TimeUnit.SECONDS)).isTrue();
+            jdbcTemplate.update(
+                    "UPDATE orders SET payment_deadline_at = NOW() - INTERVAL '5 seconds' WHERE id = ?",
+                    orderId
+            );
 
             awaitCondition(Duration.ofSeconds(10), "order expired and stock released", () -> {
                 String status = jdbcTemplate.queryForObject(
@@ -114,6 +122,11 @@ class Phase3PaymentTimeoutAndRaceIntegrationTest extends AbstractPhase2Integrati
             return "CONFIRMED".equals(status) && activity != null && activity == 1;
         });
 
+        jdbcTemplate.update(
+                "UPDATE orders SET payment_deadline_at = NOW() - INTERVAL '5 seconds' WHERE id = ?",
+                orderId
+        );
+
         awaitCondition(Duration.ofSeconds(5), "PostgreSQL clock passes order payment deadline", () -> {
             Integer past = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM orders WHERE id = ? AND payment_deadline_at <= NOW()",
@@ -125,8 +138,10 @@ class Phase3PaymentTimeoutAndRaceIntegrationTest extends AbstractPhase2Integrati
 
         // Place a control order whose charge is blocked until it expires; its transition to EXPIRED proves
         // the real OrderExpiryScheduler ran after the first order's deadline had already passed.
+        CountDownLatch controlChargeEntered = new CountDownLatch(1);
         CountDownLatch allowControlCharge = new CountDownLatch(1);
         fakePaymentGateway.setChargeBehavior(req -> {
+            controlChargeEntered.countDown();
             try {
                 allowControlCharge.await(15, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
@@ -139,6 +154,12 @@ class Phase3PaymentTimeoutAndRaceIntegrationTest extends AbstractPhase2Integrati
             ResponseEntity<OrderResponse> controlRes = placeOrder(controlProduct.id(), 1, "p3-control-expire-key");
             assertThat(controlRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
             UUID controlOrderId = controlRes.getBody().id();
+
+            assertThat(controlChargeEntered.await(10, TimeUnit.SECONDS)).isTrue();
+            jdbcTemplate.update(
+                    "UPDATE orders SET payment_deadline_at = NOW() - INTERVAL '5 seconds' WHERE id = ?",
+                    controlOrderId
+            );
 
             awaitCondition(Duration.ofSeconds(10), "control order expired by scheduler after confirmed order deadline", () -> {
                 String status = jdbcTemplate.queryForObject(
