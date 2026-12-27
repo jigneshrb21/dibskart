@@ -1,4 +1,4 @@
-# Dibskart (Phase 1, Phase 2, Phase 3 & Phase 4)
+# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4 & Phase 5A)
 
 Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular monolith backed by PostgreSQL, Flyway, and Apache Kafka (KRaft).
 
@@ -6,8 +6,9 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
 
 - **Modules**:
   - `com.dibskart.auth` — User registration (`CUSTOMER` only), BCrypt password hashing, short-lived HS256 JWT issuance, Spring Security OAuth2 Resource Server JWT validation (`signature`, `iss`, required `exp`), stateless `ApiError` responses for `401`/`403`, and startup `ADMIN` seeding from environment variables.
-  - `com.dibskart.product` — Product creation (`ADMIN` only) and lookup (`ProductLookupService`).
-  - `com.dibskart.inventory` — Stock addition (`ADMIN` only), atomic conditional PostgreSQL stock deduction, and compensating stock release (`InventoryService`).
+  - `com.dibskart.product` — Product creation (`ADMIN` only), paginated/filtered product queries (with literal `%`/`_` escaping), and `ProductLookupService`.
+  - `com.dibskart.inventory` — Stock addition (`ADMIN` only), atomic conditional PostgreSQL stock deduction, compensating stock release, and batch `inStock` lookup (`InventoryService`).
+  - `com.dibskart.catalog` — Public product browsing and search (`GET /api/v1/products`, `GET /api/v1/products/{id}`) composing `product` and `inventory` without circular dependencies and returning stable DTOs with `inStock` booleans.
   - `com.dibskart.order` — Authenticated order placement scoped to the JWT subject (`user_id`), per-user idempotency (`uk_orders_user_id_idempotency_key`), owner-scoped order lookup (`404` for other users' orders), `OrderStatus` state machine (`PENDING_PAYMENT -> CONFIRMED | CANCELLED | EXPIRED`), `OrderSagaService`, and `OrderExpiryScheduler`.
   - `com.dibskart.payment` — Simulated payment processor consuming `payments.requests` (`PaymentRequested`, `PaymentRefundRequested`), calling `PaymentGateway` (`FakePaymentGateway`) outside any database transaction with idempotency keys, saving `payments` / `payment_refunds`, publishing `PaymentSucceeded` / `PaymentFailed` via the outbox, and running `PaymentRecoveryScheduler` to recover stale `PROCESSING` payments and refunds.
   - `com.dibskart.outbox` — Transactional outbox (`outbox_events`), multi-instance safe lease claiming (`FOR UPDATE SKIP LOCKED` + `locked_by` ownership fencing), and event-type topic routing (`payments.requests`, `payments.results`, and `orders.events` exclusively for `OrderConfirmed`).
@@ -24,6 +25,8 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
 
 - `POST /api/v1/auth/register` — Public customer registration (`email`, `password` 8 chars..72 UTF-8 bytes). Always creates `CUSTOMER`.
 - `POST /api/v1/auth/login` — Public login (`email`, `password`). Returns a short-lived Bearer JWT.
+- `GET /api/v1/products` — Public paginated product search and browsing (`q`, `minPrice`, `maxPrice`, `page`, `size` default `20` / max `100`, `sort` in `{createdAt, updatedAt, priceCents, name}` with `id` tie-breaker). Maximum deep-paging offset is `page * size <= 10,000` (returns `400` beyond it). Exposes `inStock` boolean without exact stock counts.
+- `GET /api/v1/products/{id}` — Public single-product lookup with `inStock` boolean (`404` if unknown).
 - `POST /api/v1/products` — Create a product (`ADMIN` role required).
 - `POST /api/v1/inventory/{productId}/stock` — Add stock (`ADMIN` role required; `1..1,000,000` per request, guarded against integer overflow).
 - `POST /api/v1/orders` — Place an order for the authenticated JWT user (`1..1,000` units per request). Requires `Idempotency-Key` header (unique per user). Returns `201 Created` for new orders and `200 OK` on idempotent replay.
@@ -63,6 +66,11 @@ Log in as customer (or bootstrap admin) to get a Bearer JWT:
 TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email":"alice@example.com","password":"StrongPassword123!"}' | jq -r .accessToken)
+```
+
+Browse and search products publicly:
+```bash
+curl -s "http://localhost:8080/api/v1/products?q=Phone&minPrice=1000&maxPrice=50000&page=0&size=20&sort=priceCents,asc"
 ```
 
 Place an order with the customer JWT:

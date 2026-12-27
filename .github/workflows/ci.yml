@@ -7,6 +7,7 @@ on:
       - phase-2-kafka
       - phase-3-saga
       - phase-4-auth
+      - phase-5a-catalog
   pull_request:
     branches:
       - main

@@ -6,6 +6,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -78,5 +81,18 @@ public class InventoryService {
         return inventoryRepository.findById(productId)
                 .map(InventoryEntity::getAvailableQuantity)
                 .orElse(0);
+    }
+
+    @Transactional(readOnly = true)
+    public Set<UUID> findInStockProductIds(Collection<UUID> productIds) {
+        if (productIds == null || productIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(inventoryRepository.findInStockProductIds(productIds));
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isInStock(UUID productId) {
+        return !findInStockProductIds(List.of(productId)).isEmpty();
     }
 }

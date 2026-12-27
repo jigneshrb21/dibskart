@@ -1,10 +1,17 @@
 package com.dibskart.product;
 
 import com.dibskart.common.error.ConstraintViolations;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -58,6 +65,55 @@ public class ProductService implements ProductLookupService {
     @Transactional(readOnly = true)
     public boolean existsById(UUID productId) {
         return productRepository.existsById(productId);
+    }
+
+    @Transactional(readOnly = true)
+    public ProductSearchPage searchProducts(
+            String nameLikePattern,
+            Long minPriceCents,
+            Long maxPriceCents,
+            int page,
+            int size,
+            Sort sort
+    ) {
+        Specification<ProductEntity> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (nameLikePattern != null) {
+                predicates.add(cb.like(cb.lower(root.get("name")), nameLikePattern, '\\'));
+            }
+            if (minPriceCents != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("priceCents"), minPriceCents));
+            }
+            if (maxPriceCents != null) {
+                predicates.add(cb.lessThanOrEqualTo(root.get("priceCents"), maxPriceCents));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+
+        Page<ProductEntity> result = productRepository.findAll(spec, PageRequest.of(page, size, sort));
+        List<ProductSnapshot> items = result.getContent().stream()
+                .map(this::toSnapshot)
+                .toList();
+        return new ProductSearchPage(
+                items,
+                result.getNumber(),
+                result.getSize(),
+                result.getTotalElements(),
+                result.getTotalPages(),
+                result.hasNext(),
+                result.hasPrevious()
+        );
+    }
+
+    public record ProductSearchPage(
+            List<ProductSnapshot> items,
+            int page,
+            int size,
+            long totalElements,
+            int totalPages,
+            boolean hasNext,
+            boolean hasPrevious
+    ) {
     }
 
     private ProductResponse toResponse(ProductEntity entity) {

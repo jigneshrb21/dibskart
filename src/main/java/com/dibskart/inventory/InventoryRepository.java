@@ -5,6 +5,8 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.UUID;
 
 interface InventoryRepository extends JpaRepository<InventoryEntity, UUID> {
@@ -41,4 +43,12 @@ interface InventoryRepository extends JpaRepository<InventoryEntity, UUID> {
             WHERE product_id = :productId
             """)
     int releaseStock(@Param("productId") UUID productId, @Param("quantity") int quantity);
+
+    @Query(nativeQuery = true, value = """
+            SELECT product_id
+            FROM inventory
+            WHERE product_id IN (:productIds)
+              AND available_quantity > 0
+            """)
+    List<UUID> findInStockProductIds(@Param("productIds") Collection<UUID> productIds);
 }
