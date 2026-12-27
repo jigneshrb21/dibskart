@@ -164,8 +164,8 @@ class Phase5OwnerlessOrderCompensationIntegrationTest extends AbstractPhase2Inte
                 String.class, orderId
         );
         kafkaTemplate.send("payments.results", orderId.toString(), failedPayload).get();
+        awaitOrderSagaConsumerZeroLag(Duration.ofSeconds(15));
 
-        // Drain via @AfterAll and assert stock stayed at 10 (released exactly once)
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT available_quantity FROM inventory WHERE product_id = ?", Integer.class, product.id()
         )).isEqualTo(10);

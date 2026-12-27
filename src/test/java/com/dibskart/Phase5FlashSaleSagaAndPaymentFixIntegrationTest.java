@@ -32,12 +32,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestPropertySource(properties = {
-        "dibskart.payment.timeout-ms=800",
+        "dibskart.payment.timeout-ms=60000",
         "dibskart.payment.expiry-poll-interval-ms=50",
         "dibskart.payment.recovery-scheduler-enabled=false"
 })
@@ -83,6 +84,18 @@ class Phase5FlashSaleSagaAndPaymentFixIntegrationTest extends AbstractPhase2Inte
                 String.class, firstOrderId
         );
         kafkaTemplate.send("payments.results", firstOrderId.toString(), failedPayload).get();
+        awaitOrderSagaConsumerZeroLag(Duration.ofSeconds(15));
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT available_quantity FROM inventory WHERE product_id = ?", Integer.class, product.id()
+        )).isEqualTo(10);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT reserved_quantity FROM flash_sales WHERE id = ?", Integer.class, sale.id()
+        )).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT reserved_quantity FROM flash_sale_user_purchases WHERE flash_sale_id = ? AND user_id = ?",
+                Integer.class, sale.id(), buyer.user().id()
+        )).isZero();
 
         // Buyer's allowance was restored, so buying 2 more units during the active sale succeeds!
         ResponseEntity<OrderResponse> secondOrderRes = placeOrder(product.id(), 2, "decl-sale-2", buyer.accessToken());
@@ -126,67 +139,103 @@ class Phase5FlashSaleSagaAndPaymentFixIntegrationTest extends AbstractPhase2Inte
             buyers.add(registerAndLoginCustomer("sale-load-user-" + i + "@dibskart.test", "StrongPass123!"));
         }
 
-        // Mix fast successes, fast declines, and slow charges past 800ms so OrderExpiryScheduler runs concurrently
+        // Alternate fast approvals/declines, and hold one charge with a latch until its order expires to force a refund.
         AtomicInteger seq = new AtomicInteger(0);
+        AtomicReference<UUID> heldOrderId = new AtomicReference<>();
+        CountDownLatch heldChargeEntered = new CountDownLatch(1);
+        CountDownLatch allowHeldCharge = new CountDownLatch(1);
         fakePaymentGateway.setChargeBehavior(req -> {
-            int n = seq.getAndIncrement() % 3;
-            if (n == 0) {
+            int n = seq.getAndIncrement();
+            if (n == 2) {
+                heldOrderId.set(req.orderId());
+                heldChargeEntered.countDown();
+                try {
+                    allowHeldCharge.await(15, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return new PaymentGateway.ChargeResult(true, "gw-sale-late-" + req.orderId(), null);
+            }
+            if (n % 2 == 0) {
                 return new PaymentGateway.ChargeResult(true, "gw-sale-ok-" + req.orderId(), null);
             }
-            if (n == 1) {
-                return new PaymentGateway.ChargeResult(false, null, "SALE_LOAD_DECLINE");
-            }
-            try {
-                Thread.sleep(1050);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            return new PaymentGateway.ChargeResult(true, "gw-sale-late-" + req.orderId(), null);
+            return new PaymentGateway.ChargeResult(false, null, "SALE_LOAD_DECLINE");
         });
 
         CountDownLatch ready = new CountDownLatch(totalBuyers);
         CountDownLatch go = new CountDownLatch(1);
         List<Future<ResponseEntity<OrderResponse>>> futures = new ArrayList<>(totalBuyers);
 
-        try (ExecutorService executor = Executors.newFixedThreadPool(totalBuyers)) {
-            for (int i = 0; i < totalBuyers; i++) {
-                final int idx = i;
-                Callable<ResponseEntity<OrderResponse>> task = () -> {
-                    HttpHeaders headers = new HttpHeaders();
-                    headers.setContentType(MediaType.APPLICATION_JSON);
-                    headers.setBearerAuth(buyers.get(idx).accessToken());
-                    headers.set("Idempotency-Key", "sale-load-order-" + idx);
-                    List<PlaceOrderRequest.OrderItemRequest> items = (idx % 2 == 0)
-                            ? List.of(
-                                    new PlaceOrderRequest.OrderItemRequest(saleProduct.id(), 2),
-                                    new PlaceOrderRequest.OrderItemRequest(regularProduct.id(), 1)
-                            )
-                            : List.of(
-                                    new PlaceOrderRequest.OrderItemRequest(regularProduct.id(), 1),
-                                    new PlaceOrderRequest.OrderItemRequest(saleProduct.id(), 2)
-                            );
-                    ready.countDown();
-                    go.await();
-                    return restTemplate.exchange(
-                            baseUrl() + "/api/v1/orders",
-                            HttpMethod.POST,
-                            new HttpEntity<>(new PlaceOrderRequest(items), headers),
-                            OrderResponse.class
-                    );
-                };
-                futures.add(executor.submit(task));
-            }
-            ready.await(15, TimeUnit.SECONDS);
-            go.countDown();
+        try {
+            try (ExecutorService executor = Executors.newFixedThreadPool(totalBuyers)) {
+                for (int i = 0; i < totalBuyers; i++) {
+                    final int idx = i;
+                    Callable<ResponseEntity<OrderResponse>> task = () -> {
+                        HttpHeaders headers = new HttpHeaders();
+                        headers.setContentType(MediaType.APPLICATION_JSON);
+                        headers.setBearerAuth(buyers.get(idx).accessToken());
+                        headers.set("Idempotency-Key", "sale-load-order-" + idx);
+                        List<PlaceOrderRequest.OrderItemRequest> items = (idx % 2 == 0)
+                                ? List.of(
+                                        new PlaceOrderRequest.OrderItemRequest(saleProduct.id(), 2),
+                                        new PlaceOrderRequest.OrderItemRequest(regularProduct.id(), 1)
+                                )
+                                : List.of(
+                                        new PlaceOrderRequest.OrderItemRequest(regularProduct.id(), 1),
+                                        new PlaceOrderRequest.OrderItemRequest(saleProduct.id(), 2)
+                                );
+                        ready.countDown();
+                        go.await();
+                        return restTemplate.exchange(
+                                baseUrl() + "/api/v1/orders",
+                                HttpMethod.POST,
+                                new HttpEntity<>(new PlaceOrderRequest(items), headers),
+                                OrderResponse.class
+                        );
+                    };
+                    futures.add(executor.submit(task));
+                }
+                ready.await(15, TimeUnit.SECONDS);
+                go.countDown();
 
-            for (Future<ResponseEntity<OrderResponse>> f : futures) {
-                ResponseEntity<OrderResponse> res = f.get(20, TimeUnit.SECONDS);
-                assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-                assertThat(res.getBody().status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
+                for (Future<ResponseEntity<OrderResponse>> f : futures) {
+                    ResponseEntity<OrderResponse> res = f.get(20, TimeUnit.SECONDS);
+                    assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+                    assertThat(res.getBody().status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
+                }
             }
+
+            assertThat(heldChargeEntered.await(15, TimeUnit.SECONDS)).isTrue();
+            UUID lateOrderId = heldOrderId.get();
+            assertThat(lateOrderId).isNotNull();
+
+            // Move deadline into the past for the held order and chosen PENDING_PAYMENT orders while scheduler & saga run
+            List<UUID> extraToExpire = jdbcTemplate.queryForList(
+                    "SELECT id FROM orders WHERE status = 'PENDING_PAYMENT' AND id <> ? ORDER BY created_at DESC LIMIT 6",
+                    UUID.class,
+                    lateOrderId
+            );
+            jdbcTemplate.update(
+                    "UPDATE orders SET payment_deadline_at = NOW() - INTERVAL '5 seconds' WHERE id = ?",
+                    lateOrderId
+            );
+            for (UUID id : extraToExpire) {
+                jdbcTemplate.update(
+                        "UPDATE orders SET payment_deadline_at = NOW() - INTERVAL '5 seconds' WHERE id = ?",
+                        id
+                );
+            }
+
+            awaitCondition(Duration.ofSeconds(15), "held order expired by scheduler before releasing charge", () ->
+                    "EXPIRED".equals(jdbcTemplate.queryForObject(
+                            "SELECT status FROM orders WHERE id = ?", String.class, lateOrderId
+                    ))
+            );
+        } finally {
+            allowHeldCharge.countDown();
         }
 
-        awaitCondition(Duration.ofSeconds(30), "all concurrent flash sale checkouts, declines, and expiries settle", () -> {
+        awaitCondition(Duration.ofSeconds(30), "all concurrent flash sale checkouts, declines, expiries, and refund settle", () -> {
             Integer pendingOrders = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM orders WHERE status = 'PENDING_PAYMENT'", Integer.class
             );
@@ -200,13 +249,29 @@ class Phase5FlashSaleSagaAndPaymentFixIntegrationTest extends AbstractPhase2Inte
                     "SELECT COUNT(*) FROM payments p JOIN orders o ON o.id = p.order_id WHERE o.status = 'EXPIRED' AND p.status = 'SUCCEEDED'",
                     Integer.class
             );
+            Integer refundedCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM payment_refunds WHERE status = 'REFUNDED'", Integer.class
+            );
             return pendingOrders != null && pendingOrders == 0
                     && confirmedOrders != null && activityCount != null && confirmedOrders.equals(activityCount)
-                    && unrefunded != null && unrefunded == 0;
+                    && unrefunded != null && unrefunded == 0
+                    && refundedCount != null && refundedCount >= 1;
         });
 
         List<String> statuses = jdbcTemplate.queryForList("SELECT DISTINCT status FROM orders", String.class);
         assertThat(statuses).containsExactlyInAnyOrder("CONFIRMED", "CANCELLED", "EXPIRED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders WHERE status = 'CONFIRMED'", Integer.class
+        )).isGreaterThanOrEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders WHERE status = 'CANCELLED'", Integer.class
+        )).isGreaterThanOrEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders WHERE status = 'EXPIRED'", Integer.class
+        )).isGreaterThanOrEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM payment_refunds WHERE status = 'REFUNDED'", Integer.class
+        )).isGreaterThanOrEqualTo(1);
 
         Integer confirmedSaleUnits = jdbcTemplate.queryForObject("""
                 SELECT COALESCE(SUM(oi.quantity), 0)

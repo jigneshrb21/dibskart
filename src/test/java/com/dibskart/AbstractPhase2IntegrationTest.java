@@ -139,7 +139,29 @@ public abstract class AbstractPhase2IntegrationTest {
                 topicProperties.consumer().paymentGroupId(), topicProperties.topics().paymentRequests(),
                 topicProperties.consumer().orderSagaGroupId(), topicProperties.topics().paymentResults()
         );
+        awaitConsumersDrained(
+                groupToTopic,
+                Duration.ofSeconds(30),
+                "no pending outbox rows and zero lag for all app consumer groups",
+                true
+        );
+    }
 
+    protected void awaitOrderSagaConsumerZeroLag(Duration timeout) throws Exception {
+        awaitConsumersDrained(
+                Map.of(topicProperties.consumer().orderSagaGroupId(), topicProperties.topics().paymentResults()),
+                timeout,
+                "order saga consumer group has zero lag",
+                false
+        );
+    }
+
+    private void awaitConsumersDrained(
+            Map<String, String> groupToTopic,
+            Duration timeout,
+            String description,
+            boolean requireOutboxEmpty
+    ) throws Exception {
         try (AdminClient admin = AdminClient.create(Map.of(
                 AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers()
         ))) {
@@ -151,11 +173,11 @@ public abstract class AbstractPhase2IntegrationTest {
             Map<String, List<TopicPartition>> groupPartitions = new LinkedHashMap<>();
             List<TopicPartition> allPartitions = new ArrayList<>();
             for (Map.Entry<String, String> entry : groupToTopic.entrySet()) {
-                TopicDescription description = descriptions.get(entry.getValue());
-                assertThat(description)
+                TopicDescription descriptionObj = descriptions.get(entry.getValue());
+                assertThat(descriptionObj)
                         .withFailMessage("Missing Kafka topic description for %s", entry.getValue())
                         .isNotNull();
-                List<TopicPartition> partitions = description.partitions().stream()
+                List<TopicPartition> partitions = descriptionObj.partitions().stream()
                         .map(info -> new TopicPartition(entry.getValue(), info.partition()))
                         .toList();
                 groupPartitions.put(entry.getKey(), partitions);
@@ -163,9 +185,9 @@ public abstract class AbstractPhase2IntegrationTest {
             }
 
             awaitCondition(
-                    Duration.ofSeconds(30),
-                    "no pending outbox rows and zero lag for all app consumer groups",
-                    () -> isOutboxAndKafkaDrained(admin, groupPartitions, allPartitions)
+                    timeout,
+                    description,
+                    () -> isOutboxAndKafkaDrained(admin, groupPartitions, allPartitions, requireOutboxEmpty)
             );
         }
     }
@@ -173,17 +195,18 @@ public abstract class AbstractPhase2IntegrationTest {
     private boolean isOutboxAndKafkaDrained(
             AdminClient admin,
             Map<String, List<TopicPartition>> groupPartitions,
-            List<TopicPartition> allPartitions
+            List<TopicPartition> allPartitions,
+            boolean requireOutboxEmpty
     ) {
         try {
-            if (hasPendingOutboxRows()) {
+            if (requireOutboxEmpty && hasPendingOutboxRows()) {
                 return false;
             }
             Map<TopicPartition, Long> endOffsets = fetchLatestOffsets(admin, allPartitions);
             if (!allGroupsAtZeroLag(admin, groupPartitions, endOffsets)) {
                 return false;
             }
-            if (hasPendingOutboxRows()) {
+            if (requireOutboxEmpty && hasPendingOutboxRows()) {
                 return false;
             }
             Map<TopicPartition, Long> confirmedEndOffsets = fetchLatestOffsets(admin, allPartitions);
