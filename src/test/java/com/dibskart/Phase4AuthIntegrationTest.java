@@ -32,6 +32,7 @@ import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -67,7 +68,9 @@ class Phase4AuthIntegrationTest extends AbstractPostgresIntegrationTest {
         ResponseEntity<ApiError> missingOnOrder = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(new PlaceOrderRequest(product.id(), 1), noAuthOrderHeaders),
+                new HttpEntity<>(new PlaceOrderRequest(
+                        List.of(new PlaceOrderRequest.OrderItemRequest(product.id(), 1))
+                ), noAuthOrderHeaders),
                 ApiError.class
         );
         assertUnauthorizedApiError(missingOnOrder, "/api/v1/orders");
@@ -199,8 +202,7 @@ class Phase4AuthIntegrationTest extends AbstractPostgresIntegrationTest {
         HttpHeaders headers = bearerHeaders(alice.accessToken());
         headers.set("Idempotency-Key", "alice-order-key");
         Map<String, Object> spoofedPayload = Map.of(
-                "productId", product.id(),
-                "quantity", 2,
+                "items", List.of(Map.of("productId", product.id(), "quantity", 2)),
                 "userId", bob.user().id()
         );
         ResponseEntity<OrderResponse> createdRes = restTemplate.exchange(
@@ -264,7 +266,9 @@ class Phase4AuthIntegrationTest extends AbstractPostgresIntegrationTest {
         ResponseEntity<ApiError> aliceConflict = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(new PlaceOrderRequest(product.id(), 4), conflictHeaders),
+                new HttpEntity<>(new PlaceOrderRequest(
+                        List.of(new PlaceOrderRequest.OrderItemRequest(product.id(), 4))
+                ), conflictHeaders),
                 ApiError.class
         );
         assertThat(aliceConflict.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
@@ -459,7 +463,9 @@ class Phase4AuthIntegrationTest extends AbstractPostgresIntegrationTest {
         return restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(new PlaceOrderRequest(productId, quantity), headers),
+                new HttpEntity<>(new PlaceOrderRequest(
+                        List.of(new PlaceOrderRequest.OrderItemRequest(productId, quantity))
+                ), headers),
                 OrderResponse.class
         );
     }

@@ -1,6 +1,7 @@
 package com.dibskart.common.event;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public record OrderConfirmedEvent(
@@ -18,10 +19,30 @@ public record OrderConfirmedEvent(
             UUID orderId,
             UUID productId,
             int quantity,
-            long unitPriceCents,
+            Long unitPriceCents,
             long totalPriceCents,
             String currency,
-            String status
+            String status,
+            List<Item> items
     ) {
+        public Payload(
+                UUID orderId,
+                UUID productId,
+                int quantity,
+                Long unitPriceCents,
+                long totalPriceCents,
+                String currency,
+                String status
+        ) {
+            this(orderId, productId, quantity, unitPriceCents, totalPriceCents, currency, status, null);
+        }
+
+        public record Item(
+                UUID productId,
+                int quantity,
+                long unitPriceCents,
+                long lineTotalCents
+        ) {
+        }
     }
 }

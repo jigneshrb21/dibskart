@@ -6,15 +6,22 @@ import com.dibskart.outbox.OutboxService;
 import com.dibskart.product.ProductLookupService;
 import com.dibskart.product.ProductSnapshot;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
 class OrderTransactionService {
 
     private final OrderRepository orderRepository;
+    private final OrderItemRepository orderItemRepository;
     private final ProductLookupService productLookupService;
     private final InventoryService inventoryService;
     private final OutboxService outboxService;
@@ -22,6 +29,7 @@ class OrderTransactionService {
 
     OrderTransactionService(
             OrderRepository orderRepository,
+            OrderItemRepository orderItemRepository,
             ProductLookupService productLookupService,
             InventoryService inventoryService,
             OutboxService outboxService,
@@ -31,6 +39,7 @@ class OrderTransactionService {
             throw new IllegalStateException("dibskart.payment.timeout-ms must be > 0");
         }
         this.orderRepository = orderRepository;
+        this.orderItemRepository = orderItemRepository;
         this.productLookupService = productLookupService;
         this.inventoryService = inventoryService;
         this.outboxService = outboxService;
@@ -40,6 +49,18 @@ class OrderTransactionService {
     @Transactional(readOnly = true)
     Optional<OrderEntity> findByUserIdAndIdempotencyKey(UUID userId, String idempotencyKey) {
         return orderRepository.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    Optional<OrderResponse> findReplayOrderInCurrentTx(UUID userId, String idempotencyKey, String expectedRequestHash) {
+        return orderRepository.findByUserIdAndIdempotencyKey(userId, idempotencyKey)
+                .map(existing -> verifyAndMapReplay(existing, idempotencyKey, expectedRequestHash));
+    }
+
+    @Transactional(readOnly = true)
+    Optional<OrderResponse> findReplayOrder(UUID userId, String idempotencyKey, String expectedRequestHash) {
+        return orderRepository.findByUserIdAndIdempotencyKey(userId, idempotencyKey)
+                .map(existing -> verifyAndMapReplay(existing, idempotencyKey, expectedRequestHash));
     }
 
     @Transactional(readOnly = true)
@@ -54,56 +75,137 @@ class OrderTransactionService {
             UUID userId,
             String idempotencyKey,
             String requestHash,
-            PlaceOrderRequest request
+            List<PlaceOrderRequest.OrderItemRequest> items
+    ) {
+        return createPendingOrderInCurrentTx(userId, idempotencyKey, requestHash, items);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    OrderResponse createPendingOrderInCurrentTx(
+            UUID userId,
+            String idempotencyKey,
+            String requestHash,
+            List<PlaceOrderRequest.OrderItemRequest> rawItems
     ) {
         if (userId == null) {
             throw new IllegalArgumentException("userId is required");
         }
-        ProductSnapshot product = productLookupService.getRequiredProduct(request.productId());
-        long totalPriceCents;
-        try {
-            totalPriceCents = Math.multiplyExact(product.priceCents(), (long) request.quantity());
-        } catch (ArithmeticException ex) {
-            throw new PriceOverflowException("Order total price exceeds supported range");
+        List<PlaceOrderRequest.OrderItemRequest> sortedItems = validateAndSortItems(rawItems);
+
+        List<PricedLine> lines = new ArrayList<>(sortedItems.size());
+        String currency = null;
+        long totalPriceCents = 0L;
+        int totalQuantity = 0;
+
+        for (PlaceOrderRequest.OrderItemRequest item : sortedItems) {
+            ProductSnapshot product = productLookupService.getRequiredProduct(item.productId());
+            if (currency == null) {
+                currency = product.currency();
+            } else if (!currency.equals(product.currency())) {
+                throw new MixedCurrencyOrderException(currency, product.currency());
+            }
+
+            long lineTotalCents;
+            try {
+                lineTotalCents = Math.multiplyExact(product.priceCents(), (long) item.quantity());
+                totalPriceCents = Math.addExact(totalPriceCents, lineTotalCents);
+                totalQuantity = Math.addExact(totalQuantity, item.quantity());
+            } catch (ArithmeticException ex) {
+                throw new PriceOverflowException("Order total price or quantity exceeds supported range");
+            }
+
+            lines.add(new PricedLine(
+                    product.id(),
+                    item.quantity(),
+                    product.priceCents(),
+                    lineTotalCents,
+                    product.currency()
+            ));
         }
 
-        // Insert first using PostgreSQL clock so uk_orders_user_id_idempotency_key serializes concurrent
+        // Insert order first using PostgreSQL clock so uk_orders_user_id_idempotency_key serializes concurrent
         // retries per user and payment_deadline_at is anchored to PostgreSQL NOW() before touching inventory.
-        OrderEntity saved = orderRepository.insertPendingOrder(
-                UUID.randomUUID(),
+        UUID orderId = UUID.randomUUID();
+        OrderEntity savedOrder = orderRepository.insertPendingOrder(
+                orderId,
                 userId,
-                product.id(),
-                request.quantity(),
-                product.priceCents(),
+                totalQuantity,
                 totalPriceCents,
-                product.currency(),
+                currency,
                 idempotencyKey,
                 requestHash,
                 paymentProperties.timeoutMs()
         );
 
-        // Reserve stock in the same database transaction; insufficient stock rolls back the order insert.
-        inventoryService.deductStock(product.id(), request.quantity());
+        List<OrderItemEntity> savedItems = new ArrayList<>(lines.size());
+        for (PricedLine line : lines) {
+            savedItems.add(orderItemRepository.insertOrderItem(
+                    UUID.randomUUID(),
+                    savedOrder.getId(),
+                    line.productId(),
+                    line.quantity(),
+                    line.unitPriceCents(),
+                    line.lineTotalCents(),
+                    line.currency()
+            ));
+        }
+
+        // Reserve stock in consistent ascending productId.toString() order to avoid deadlocks;
+        // insufficient stock on any item rolls back the entire transaction.
+        for (PricedLine line : lines) {
+            inventoryService.deductStock(line.productId(), line.quantity());
+        }
+
+        List<PaymentRequestedEvent.Payload.Item> eventItems = lines.stream()
+                .map(line -> new PaymentRequestedEvent.Payload.Item(
+                        line.productId(),
+                        line.quantity(),
+                        line.unitPriceCents(),
+                        line.lineTotalCents()
+                ))
+                .toList();
 
         outboxService.enqueuePaymentRequested(new PaymentRequestedEvent.Payload(
-                saved.getId(),
-                saved.getProductId(),
-                saved.getQuantity(),
-                saved.getTotalPriceCents(),
-                saved.getCurrency(),
-                saved.getPaymentDeadlineAt()
+                savedOrder.getId(),
+                lines.size() == 1 ? lines.get(0).productId() : null,
+                savedOrder.getTotalQuantity(),
+                savedOrder.getTotalPriceCents(),
+                savedOrder.getCurrency(),
+                savedOrder.getPaymentDeadlineAt(),
+                eventItems
         ));
 
-        return toResponse(saved);
+        return toResponse(savedOrder, savedItems);
+    }
+
+    OrderResponse verifyAndMapReplay(OrderEntity existing, String idempotencyKey, String requestHash) {
+        if (!existing.getRequestHash().equals(requestHash)) {
+            throw new IdempotencyConflictException(idempotencyKey);
+        }
+        return toResponse(existing);
     }
 
     OrderResponse toResponse(OrderEntity entity) {
+        List<OrderItemEntity> itemEntities = orderItemRepository.findByOrderIdOrderByProductIdAsc(entity.getId());
+        return toResponse(entity, itemEntities);
+    }
+
+    private OrderResponse toResponse(OrderEntity entity, List<OrderItemEntity> itemEntities) {
+        List<OrderResponse.OrderItemResponse> itemResponses = itemEntities.stream()
+                .sorted(Comparator.comparing(item -> item.getProductId().toString()))
+                .map(item -> new OrderResponse.OrderItemResponse(
+                        item.getProductId(),
+                        item.getQuantity(),
+                        item.getUnitPriceCents(),
+                        item.getLineTotalCents(),
+                        item.getCurrency()
+                ))
+                .toList();
         return new OrderResponse(
                 entity.getId(),
                 entity.getUserId(),
-                entity.getProductId(),
-                entity.getQuantity(),
-                entity.getUnitPriceCents(),
+                itemResponses,
+                entity.getTotalQuantity(),
                 entity.getTotalPriceCents(),
                 entity.getCurrency(),
                 entity.getStatus(),
@@ -111,5 +213,44 @@ class OrderTransactionService {
                 entity.getCreatedAt(),
                 entity.getUpdatedAt()
         );
+    }
+
+    private List<PlaceOrderRequest.OrderItemRequest> validateAndSortItems(
+            List<PlaceOrderRequest.OrderItemRequest> rawItems
+    ) {
+        if (rawItems == null || rawItems.isEmpty()) {
+            throw new InvalidOrderRequestException("Order must contain at least one item");
+        }
+        if (rawItems.size() > OrderService.MAX_DISTINCT_ITEMS_PER_ORDER) {
+            throw new InvalidOrderRequestException(
+                    "Order cannot contain more than " + OrderService.MAX_DISTINCT_ITEMS_PER_ORDER + " distinct items"
+            );
+        }
+
+        Set<UUID> seenProductIds = new HashSet<>();
+        for (PlaceOrderRequest.OrderItemRequest item : rawItems) {
+            if (item == null || item.productId() == null || item.quantity() == null) {
+                throw new InvalidOrderRequestException("Each order item requires productId and quantity");
+            }
+            if (item.quantity() < 1 || item.quantity() > OrderService.MAX_ORDER_QUANTITY) {
+                throw new InvalidOrderRequestException("Order item quantity out of allowed bounds: " + item.quantity());
+            }
+            if (!seenProductIds.add(item.productId())) {
+                throw new InvalidOrderRequestException("Duplicate productId in order items: " + item.productId());
+            }
+        }
+
+        return rawItems.stream()
+                .sorted(Comparator.comparing(item -> item.productId().toString()))
+                .toList();
+    }
+
+    private record PricedLine(
+            UUID productId,
+            int quantity,
+            long unitPriceCents,
+            long lineTotalCents,
+            String currency
+    ) {
     }
 }

@@ -4,12 +4,14 @@ import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -17,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -38,15 +41,14 @@ class OrderServiceUnitTest {
         UUID productId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
         String key = "idem-replay-key";
-        PlaceOrderRequest request = new PlaceOrderRequest(productId, 2);
+        List<PlaceOrderRequest.OrderItemRequest> items = List.of(new PlaceOrderRequest.OrderItemRequest(productId, 2));
+        PlaceOrderRequest request = new PlaceOrderRequest(items);
 
         Instant deadline = Instant.now().plusSeconds(60);
         OrderEntity committed = new OrderEntity(
                 orderId,
                 userId,
-                productId,
                 2,
-                1500L,
                 3000L,
                 "USD",
                 key,
@@ -58,9 +60,8 @@ class OrderServiceUnitTest {
         OrderResponse mapped = new OrderResponse(
                 orderId,
                 userId,
-                productId,
+                List.of(new OrderResponse.OrderItemResponse(productId, 2, 1500L, 3000L, "USD")),
                 2,
-                1500L,
                 3000L,
                 "USD",
                 OrderStatus.CONFIRMED,
@@ -79,9 +80,9 @@ class OrderServiceUnitTest {
         when(orderTransactionService.findByUserIdAndIdempotencyKey(userId, key))
                 .thenReturn(Optional.empty())
                 .thenReturn(Optional.of(committed));
-        when(orderTransactionService.createPendingOrder(eq(userId), eq(key), any(), eq(request)))
+        when(orderTransactionService.createPendingOrder(eq(userId), eq(key), any(), eq(items)))
                 .thenThrow(dive);
-        when(orderTransactionService.toResponse(committed)).thenReturn(mapped);
+        when(orderTransactionService.verifyAndMapReplay(eq(committed), eq(key), any())).thenReturn(mapped);
 
         OrderPlacementResult result = orderService.placeOrder(userId, key, request);
 
@@ -91,11 +92,44 @@ class OrderServiceUnitTest {
     }
 
     @Test
+    void singleItemOrderUsesLegacySha256HashFormat() {
+        UUID userId = UUID.randomUUID();
+        UUID productId = UUID.randomUUID();
+        String key = "legacy-hash-key";
+        List<PlaceOrderRequest.OrderItemRequest> items = List.of(new PlaceOrderRequest.OrderItemRequest(productId, 3));
+        PlaceOrderRequest request = new PlaceOrderRequest(items);
+
+        Instant now = Instant.now();
+        OrderResponse response = new OrderResponse(
+                UUID.randomUUID(),
+                userId,
+                List.of(new OrderResponse.OrderItemResponse(productId, 3, 1000L, 3000L, "USD")),
+                3,
+                3000L,
+                "USD",
+                OrderStatus.PENDING_PAYMENT,
+                now.plusSeconds(60),
+                now,
+                now
+        );
+
+        when(orderTransactionService.findByUserIdAndIdempotencyKey(userId, key)).thenReturn(Optional.empty());
+        when(orderTransactionService.createPendingOrder(eq(userId), eq(key), any(), eq(items))).thenReturn(response);
+
+        orderService.placeOrder(userId, key, request);
+
+        ArgumentCaptor<String> hashCaptor = ArgumentCaptor.forClass(String.class);
+        verify(orderTransactionService).createPendingOrder(eq(userId), eq(key), hashCaptor.capture(), eq(items));
+        assertThat(hashCaptor.getValue()).isEqualTo(hash(productId, 3));
+    }
+
+    @Test
     void dataIntegrityViolationOnDifferentConstraintIsNotTreatedAsReplay() {
         UUID userId = UUID.randomUUID();
         UUID productId = UUID.randomUUID();
         String key = "idem-other-constraint";
-        PlaceOrderRequest request = new PlaceOrderRequest(productId, 1);
+        List<PlaceOrderRequest.OrderItemRequest> items = List.of(new PlaceOrderRequest.OrderItemRequest(productId, 1));
+        PlaceOrderRequest request = new PlaceOrderRequest(items);
 
         ConstraintViolationException otherConstraint = new ConstraintViolationException(
                 "other constraint",
@@ -105,7 +139,7 @@ class OrderServiceUnitTest {
         DataIntegrityViolationException dive = new DataIntegrityViolationException("fk violation", otherConstraint);
 
         when(orderTransactionService.findByUserIdAndIdempotencyKey(userId, key)).thenReturn(Optional.empty());
-        when(orderTransactionService.createPendingOrder(eq(userId), eq(key), any(), eq(request)))
+        when(orderTransactionService.createPendingOrder(eq(userId), eq(key), any(), eq(items)))
                 .thenThrow(dive);
 
         assertThatThrownBy(() -> orderService.placeOrder(userId, key, request))
@@ -117,12 +151,13 @@ class OrderServiceUnitTest {
         UUID userId = UUID.randomUUID();
         UUID productId = UUID.randomUUID();
         String key = "idem-no-constraint-name";
-        PlaceOrderRequest request = new PlaceOrderRequest(productId, 1);
+        List<PlaceOrderRequest.OrderItemRequest> items = List.of(new PlaceOrderRequest.OrderItemRequest(productId, 1));
+        PlaceOrderRequest request = new PlaceOrderRequest(items);
 
         DataIntegrityViolationException dive = new DataIntegrityViolationException("generic error");
 
         when(orderTransactionService.findByUserIdAndIdempotencyKey(userId, key)).thenReturn(Optional.empty());
-        when(orderTransactionService.createPendingOrder(eq(userId), eq(key), any(), eq(request)))
+        when(orderTransactionService.createPendingOrder(eq(userId), eq(key), any(), eq(items)))
                 .thenThrow(dive);
 
         assertThatThrownBy(() -> orderService.placeOrder(userId, key, request))
@@ -132,7 +167,9 @@ class OrderServiceUnitTest {
     @Test
     void blankOrOversizedIdempotencyKeyIsRejected() {
         UUID userId = UUID.randomUUID();
-        PlaceOrderRequest request = new PlaceOrderRequest(UUID.randomUUID(), 1);
+        PlaceOrderRequest request = new PlaceOrderRequest(
+                List.of(new PlaceOrderRequest.OrderItemRequest(UUID.randomUUID(), 1))
+        );
 
         assertThatThrownBy(() -> orderService.placeOrder(userId, "   ", request))
                 .isInstanceOf(InvalidIdempotencyKeyException.class);

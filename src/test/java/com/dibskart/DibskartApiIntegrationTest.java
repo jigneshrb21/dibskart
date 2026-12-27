@@ -18,6 +18,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,9 +41,12 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         OrderResponse created = orderRes.getBody();
         assertThat(created).isNotNull();
         assertThat(created.userId()).isEqualTo(customer.user().id());
-        assertThat(created.productId()).isEqualTo(product.id());
-        assertThat(created.quantity()).isEqualTo(3);
-        assertThat(created.unitPriceCents()).isEqualTo(4999L);
+        assertThat(created.items()).hasSize(1);
+        assertThat(created.items().get(0).productId()).isEqualTo(product.id());
+        assertThat(created.items().get(0).quantity()).isEqualTo(3);
+        assertThat(created.items().get(0).unitPriceCents()).isEqualTo(4999L);
+        assertThat(created.items().get(0).lineTotalCents()).isEqualTo(14997L);
+        assertThat(created.totalQuantity()).isEqualTo(3);
         assertThat(created.totalPriceCents()).isEqualTo(14997L);
         assertThat(created.status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
         assertThat(created.paymentDeadlineAt()).isNotNull();
@@ -69,7 +73,7 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         String adminToken = loginAsAdmin();
         String customerToken = registerAndLoginCustomer("buyer-val@dibskart.test", "StrongPass123!").accessToken();
         ProductResponse product = createProduct("SKU-VAL-01", "Item", 1000L, "USD", adminToken);
-        PlaceOrderRequest request = new PlaceOrderRequest(product.id(), 1);
+        PlaceOrderRequest request = singleItemRequest(product.id(), 1);
 
         ResponseEntity<ApiError> missingHeader = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
@@ -139,7 +143,7 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         ResponseEntity<ApiError> tooManyOrder = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(new PlaceOrderRequest(product.id(), 1_001), headers),
+                new HttpEntity<>(singleItemRequest(product.id(), 1_001), headers),
                 ApiError.class
         );
         assertThat(tooManyOrder.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -160,7 +164,7 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         ResponseEntity<ApiError> failed = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(new PlaceOrderRequest(product.id(), 2), headers),
+                new HttpEntity<>(singleItemRequest(product.id(), 2), headers),
                 ApiError.class
         );
         assertThat(failed.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
@@ -197,7 +201,7 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         ResponseEntity<ApiError> mismatch = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(new PlaceOrderRequest(product.id(), 2), headers),
+                new HttpEntity<>(singleItemRequest(product.id(), 2), headers),
                 ApiError.class
         );
 
@@ -262,8 +266,12 @@ class DibskartApiIntegrationTest extends AbstractPostgresIntegrationTest {
         return restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(new PlaceOrderRequest(productId, quantity), headers),
+                new HttpEntity<>(singleItemRequest(productId, quantity), headers),
                 OrderResponse.class
         );
+    }
+
+    private PlaceOrderRequest singleItemRequest(UUID productId, int quantity) {
+        return new PlaceOrderRequest(List.of(new PlaceOrderRequest.OrderItemRequest(productId, quantity)));
     }
 }

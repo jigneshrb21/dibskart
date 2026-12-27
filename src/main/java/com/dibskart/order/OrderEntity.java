@@ -22,14 +22,8 @@ class OrderEntity {
     @Column(name = "user_id", updatable = false)
     private UUID userId;
 
-    @Column(name = "product_id", nullable = false, updatable = false)
-    private UUID productId;
-
-    @Column(name = "quantity", nullable = false, updatable = false)
-    private int quantity;
-
-    @Column(name = "unit_price_cents", nullable = false, updatable = false)
-    private long unitPriceCents;
+    @Column(name = "total_quantity", nullable = false, updatable = false)
+    private int totalQuantity;
 
     @Column(name = "total_price_cents", nullable = false, updatable = false)
     private long totalPriceCents;
@@ -41,7 +35,7 @@ class OrderEntity {
     @Column(name = "status", nullable = false, length = 32)
     private OrderStatus status;
 
-    @Column(name = "idempotency_key", nullable = false, updatable = false, length = 128, unique = true)
+    @Column(name = "idempotency_key", nullable = false, updatable = false, length = 128)
     private String idempotencyKey;
 
     @Column(name = "request_hash", nullable = false, updatable = false, length = 64)
@@ -62,9 +56,7 @@ class OrderEntity {
     OrderEntity(
             UUID id,
             UUID userId,
-            UUID productId,
-            int quantity,
-            long unitPriceCents,
+            int totalQuantity,
             long totalPriceCents,
             String currency,
             String idempotencyKey,
@@ -74,9 +66,7 @@ class OrderEntity {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         this.id = id;
         this.userId = userId;
-        this.productId = productId;
-        this.quantity = quantity;
-        this.unitPriceCents = unitPriceCents;
+        this.totalQuantity = totalQuantity;
         this.totalPriceCents = totalPriceCents;
         this.currency = currency;
         this.status = OrderStatus.PENDING_PAYMENT;
@@ -92,10 +82,6 @@ class OrderEntity {
         this.updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
     }
 
-    Instant getPaymentDeadlineAt() {
-        return paymentDeadlineAt;
-    }
-
     UUID getId() {
         return id;
     }
@@ -104,16 +90,8 @@ class OrderEntity {
         return userId;
     }
 
-    UUID getProductId() {
-        return productId;
-    }
-
-    int getQuantity() {
-        return quantity;
-    }
-
-    long getUnitPriceCents() {
-        return unitPriceCents;
+    int getTotalQuantity() {
+        return totalQuantity;
     }
 
     long getTotalPriceCents() {
@@ -134,6 +112,10 @@ class OrderEntity {
 
     String getRequestHash() {
         return requestHash;
+    }
+
+    Instant getPaymentDeadlineAt() {
+        return paymentDeadlineAt;
     }
 
     Instant getCreatedAt() {

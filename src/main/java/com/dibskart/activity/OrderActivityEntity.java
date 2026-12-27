@@ -22,7 +22,7 @@ class OrderActivityEntity {
     @Column(name = "order_id", nullable = false, updatable = false)
     private UUID orderId;
 
-    @Column(name = "product_id", nullable = false, updatable = false)
+    @Column(name = "product_id", updatable = false)
     private UUID productId;
 
     @Column(name = "event_type", nullable = false, updatable = false, length = 64)

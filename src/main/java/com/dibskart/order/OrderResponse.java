@@ -1,14 +1,14 @@
 package com.dibskart.order;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public record OrderResponse(
         UUID id,
         UUID userId,
-        UUID productId,
-        int quantity,
-        long unitPriceCents,
+        List<OrderItemResponse> items,
+        int totalQuantity,
         long totalPriceCents,
         String currency,
         OrderStatus status,
@@ -16,4 +16,12 @@ public record OrderResponse(
         Instant createdAt,
         Instant updatedAt
 ) {
+    public record OrderItemResponse(
+            UUID productId,
+            int quantity,
+            long unitPriceCents,
+            long lineTotalCents,
+            String currency
+    ) {
+    }
 }

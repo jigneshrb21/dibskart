@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -24,17 +25,20 @@ public class OrderSagaService {
     private static final Logger log = LoggerFactory.getLogger(OrderSagaService.class);
 
     private final OrderRepository orderRepository;
+    private final OrderItemRepository orderItemRepository;
     private final SagaProcessedEventRepository processedEventRepository;
     private final InventoryService inventoryService;
     private final OutboxService outboxService;
 
     OrderSagaService(
             OrderRepository orderRepository,
+            OrderItemRepository orderItemRepository,
             SagaProcessedEventRepository processedEventRepository,
             InventoryService inventoryService,
             OutboxService outboxService
     ) {
         this.orderRepository = orderRepository;
+        this.orderItemRepository = orderItemRepository;
         this.processedEventRepository = processedEventRepository;
         this.inventoryService = inventoryService;
         this.outboxService = outboxService;
@@ -65,14 +69,28 @@ public class OrderSagaService {
         Optional<OrderEntity> confirmed = orderRepository.confirmIfPendingBeforeDeadline(payload.orderId());
         if (confirmed.isPresent()) {
             OrderEntity order = confirmed.get();
+            List<OrderItemEntity> items = orderItemRepository.findByOrderIdOrderByProductIdAsc(order.getId());
+            List<OrderConfirmedEvent.Payload.Item> eventItems = items.stream()
+                    .map(item -> new OrderConfirmedEvent.Payload.Item(
+                            item.getProductId(),
+                            item.getQuantity(),
+                            item.getUnitPriceCents(),
+                            item.getLineTotalCents()
+                    ))
+                    .toList();
+
+            UUID singleProductId = items.size() == 1 ? items.get(0).getProductId() : null;
+            Long singleUnitPriceCents = items.size() == 1 ? items.get(0).getUnitPriceCents() : null;
+
             outboxService.enqueueOrderConfirmed(new OrderConfirmedEvent.Payload(
                     order.getId(),
-                    order.getProductId(),
-                    order.getQuantity(),
-                    order.getUnitPriceCents(),
+                    singleProductId,
+                    order.getTotalQuantity(),
+                    singleUnitPriceCents,
                     order.getTotalPriceCents(),
                     order.getCurrency(),
-                    order.getStatus().name()
+                    order.getStatus().name(),
+                    eventItems
             ));
             return;
         }
@@ -82,7 +100,7 @@ public class OrderSagaService {
         Optional<OrderEntity> expiredNow = orderRepository.expireIfPendingPastDeadline(payload.orderId());
         if (expiredNow.isPresent()) {
             OrderEntity order = expiredNow.get();
-            inventoryService.releaseStock(order.getProductId(), order.getQuantity());
+            releaseOrderItemsStock(order.getId());
             outboxService.enqueuePaymentRefundRequested(new PaymentRefundRequestedEvent.Payload(
                     order.getId(),
                     payload.amountCents(),
@@ -127,8 +145,7 @@ public class OrderSagaService {
 
         Optional<OrderEntity> cancelled = orderRepository.cancelIfPending(payload.orderId());
         if (cancelled.isPresent()) {
-            OrderEntity order = cancelled.get();
-            inventoryService.releaseStock(order.getProductId(), order.getQuantity());
+            releaseOrderItemsStock(cancelled.get().getId());
             return;
         }
 
@@ -146,14 +163,26 @@ public class OrderSagaService {
             return 0;
         }
 
-        // Aggregate and lock inventory rows in deterministic productId order to avoid deadlocks.
-        Map<UUID, Integer> stockToReleaseByProduct = new TreeMap<>();
-        for (OrderEntity order : expiredOrders) {
-            stockToReleaseByProduct.merge(order.getProductId(), order.getQuantity(), Integer::sum);
+        List<UUID> orderIds = expiredOrders.stream().map(OrderEntity::getId).toList();
+        List<OrderItemEntity> items = orderItemRepository.findByOrderIdInOrderByOrderIdAscProductIdAsc(orderIds);
+
+        // Aggregate and lock inventory rows in deterministic ascending productId.toString() order to avoid deadlocks.
+        Map<UUID, Integer> stockToReleaseByProduct = new TreeMap<>(Comparator.comparing(UUID::toString));
+        for (OrderItemEntity item : items) {
+            stockToReleaseByProduct.merge(item.getProductId(), item.getQuantity(), Integer::sum);
         }
         for (Map.Entry<UUID, Integer> entry : stockToReleaseByProduct.entrySet()) {
             inventoryService.releaseStock(entry.getKey(), entry.getValue());
         }
         return expiredOrders.size();
+    }
+
+    private void releaseOrderItemsStock(UUID orderId) {
+        List<OrderItemEntity> items = orderItemRepository.findByOrderIdOrderByProductIdAsc(orderId).stream()
+                .sorted(Comparator.comparing(item -> item.getProductId().toString()))
+                .toList();
+        for (OrderItemEntity item : items) {
+            inventoryService.releaseStock(item.getProductId(), item.getQuantity());
+        }
     }
 }

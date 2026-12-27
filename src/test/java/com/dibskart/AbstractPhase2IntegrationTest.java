@@ -114,7 +114,7 @@ public abstract class AbstractPhase2IntegrationTest {
         fakePaymentGateway.reset();
         cachedDefaultCustomerToken = null;
         jdbcTemplate.execute(
-                "TRUNCATE TABLE payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products, users CASCADE"
+                "TRUNCATE TABLE order_activity_items, cart_items, carts, order_items, payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products, users CASCADE"
         );
         adminBootstrapService.ensureBootstrapAdmin();
     }
@@ -201,7 +201,7 @@ public abstract class AbstractPhase2IntegrationTest {
         return restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(new PlaceOrderRequest(productId, quantity), headers),
+                new HttpEntity<>(new PlaceOrderRequest(List.of(new PlaceOrderRequest.OrderItemRequest(productId, quantity))), headers),
                 OrderResponse.class
         );
     }

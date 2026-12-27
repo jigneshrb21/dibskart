@@ -16,7 +16,7 @@ interface OrderActivityRepository extends JpaRepository<OrderActivityEntity, UUI
                 id, event_id, order_id, product_id, event_type,
                 quantity, total_cents, currency, occurred_at, recorded_at
             ) VALUES (
-                :id, :eventId, :orderId, :productId, :eventType,
+                :id, :eventId, :orderId, CAST(:productId AS UUID), :eventType,
                 :quantity, :totalCents, :currency, :occurredAt, NOW()
             )
             ON CONFLICT (event_id) DO NOTHING

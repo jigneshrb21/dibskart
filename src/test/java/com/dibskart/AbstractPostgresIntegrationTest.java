@@ -76,7 +76,7 @@ public abstract class AbstractPostgresIntegrationTest {
     @BeforeEach
     void cleanDatabase() {
         jdbcTemplate.execute(
-                "TRUNCATE TABLE payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products, users CASCADE"
+                "TRUNCATE TABLE order_activity_items, cart_items, carts, order_items, payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products, users CASCADE"
         );
         adminBootstrapService.ensureBootstrapAdmin();
     }

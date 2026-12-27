@@ -336,7 +336,9 @@ class Phase5CatalogIntegrationTest extends AbstractPostgresIntegrationTest {
         ResponseEntity<OrderResponse> orderRes = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(new PlaceOrderRequest(stocked.id(), 2), orderHeaders),
+                new HttpEntity<>(new PlaceOrderRequest(
+                        List.of(new PlaceOrderRequest.OrderItemRequest(stocked.id(), 2))
+                ), orderHeaders),
                 OrderResponse.class
         );
         assertThat(orderRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
@@ -369,7 +371,9 @@ class Phase5CatalogIntegrationTest extends AbstractPostgresIntegrationTest {
                 ResponseEntity<OrderResponse> orderRes = restTemplate.exchange(
                         baseUrl() + "/api/v1/orders",
                         HttpMethod.POST,
-                        new HttpEntity<>(new PlaceOrderRequest(product.id(), 1), headers),
+                        new HttpEntity<>(new PlaceOrderRequest(
+                                List.of(new PlaceOrderRequest.OrderItemRequest(product.id(), 1))
+                        ), headers),
                         OrderResponse.class
                 );
                 assertThat(orderRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);

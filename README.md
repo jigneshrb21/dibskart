@@ -1,4 +1,4 @@
-# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4 & Phase 5A)
+# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4, Phase 5A & Phase 5B)
 
 Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular monolith backed by PostgreSQL, Flyway, and Apache Kafka (KRaft).
 
@@ -9,10 +9,11 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
   - `com.dibskart.product` — Product creation (`ADMIN` only), paginated/filtered product queries (with literal `%`/`_` escaping), and `ProductLookupService`.
   - `com.dibskart.inventory` — Stock addition (`ADMIN` only), atomic conditional PostgreSQL stock deduction, compensating stock release, and batch `inStock` lookup (`InventoryService`).
   - `com.dibskart.catalog` — Public product browsing and search (`GET /api/v1/products`, `GET /api/v1/products/{id}`) composing `product` and `inventory` without circular dependencies and returning stable DTOs with `inStock` booleans.
-  - `com.dibskart.order` — Authenticated order placement scoped to the JWT subject (`user_id`), per-user idempotency (`uk_orders_user_id_idempotency_key`), owner-scoped order lookup (`404` for other users' orders), `OrderStatus` state machine (`PENDING_PAYMENT -> CONFIRMED | CANCELLED | EXPIRED`), `OrderSagaService`, and `OrderExpiryScheduler`.
+  - `com.dibskart.cart` — Per-user shopping cart (`carts`, `cart_items`, no stock reservation, server-side pricing at view/checkout, row-level `FOR UPDATE` locking on all mutations and checkout, and atomic cart clearing on checkout).
+  - `com.dibskart.order` — Authenticated multi-item order placement (`orders`, `order_items`) scoped to the JWT subject (`user_id`), consistent ascending `productId` stock reservation/release order across placement, payment decline, and batch expiry, per-user idempotency (`uk_orders_user_id_idempotency_key`), owner-scoped order lookup (`404` for other users' orders), `OrderStatus` state machine (`PENDING_PAYMENT -> CONFIRMED | CANCELLED | EXPIRED`), `OrderSagaService`, and `OrderExpiryScheduler`.
   - `com.dibskart.payment` — Simulated payment processor consuming `payments.requests` (`PaymentRequested`, `PaymentRefundRequested`), calling `PaymentGateway` (`FakePaymentGateway`) outside any database transaction with idempotency keys, saving `payments` / `payment_refunds`, publishing `PaymentSucceeded` / `PaymentFailed` via the outbox, and running `PaymentRecoveryScheduler` to recover stale `PROCESSING` payments and refunds.
   - `com.dibskart.outbox` — Transactional outbox (`outbox_events`), multi-instance safe lease claiming (`FOR UPDATE SKIP LOCKED` + `locked_by` ownership fencing), and event-type topic routing (`payments.requests`, `payments.results`, and `orders.events` exclusively for `OrderConfirmed`).
-  - `com.dibskart.activity` — Kafka consumer recording idempotent order activity (`order_activity` with `ON CONFLICT (event_id) DO NOTHING`), routing malformed/invalid messages straight to the matching `.DLT` topic and retrying transient/database errors with exponential backoff.
+  - `com.dibskart.activity` — Kafka consumer recording idempotent order activity (`order_activity` and `order_activity_items` with `ON CONFLICT DO NOTHING`), routing malformed/invalid messages straight to the matching `.DLT` topic and retrying transient/database errors with exponential backoff.
   - `com.dibskart.common` — Consistent `ApiError` JSON responses via `@RestControllerAdvice` and shared event contracts.
 - **Concurrency & Saga Guarantees**:
   - Order creation (`PENDING_PAYMENT` with PostgreSQL `NOW()` deadline), inventory deduction, and `PaymentRequested` outbox enqueueing execute in a single database transaction.
@@ -29,7 +30,12 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
 - `GET /api/v1/products/{id}` — Public single-product lookup with `inStock` boolean (`404` if unknown).
 - `POST /api/v1/products` — Create a product (`ADMIN` role required).
 - `POST /api/v1/inventory/{productId}/stock` — Add stock (`ADMIN` role required; `1..1,000,000` per request, guarded against integer overflow).
-- `POST /api/v1/orders` — Place an order for the authenticated JWT user (`1..1,000` units per request). Requires `Idempotency-Key` header (unique per user). Returns `201 Created` for new orders and `200 OK` on idempotent replay.
+- `GET /api/v1/cart` — View the authenticated user's cart with live server prices and `inStock` flags.
+- `PUT /api/v1/cart/items/{productId}` — Set item quantity (`1..1,000`; max `50` distinct items; same currency required).
+- `DELETE /api/v1/cart/items/{productId}` — Remove an item from the cart.
+- `DELETE /api/v1/cart` — Clear the cart.
+- `POST /api/v1/cart/checkout` — Create one order from the cart and clear it atomically (requires `Idempotency-Key`; returns `201` on creation or `200` on replay).
+- `POST /api/v1/orders` — Place a multi-item order for the authenticated JWT user (`items`: `1..50` distinct items, `1..1,000` units each, single currency). Requires `Idempotency-Key` header (unique per user). Returns `201 Created` for new orders and `200 OK` on idempotent replay.
 - `GET /api/v1/orders/{orderId}` — Fetch order details belonging to the authenticated JWT user (`404` if missing or owned by another user).
 
 ## Local Setup
@@ -73,13 +79,25 @@ Browse and search products publicly:
 curl -s "http://localhost:8080/api/v1/products?q=Phone&minPrice=1000&maxPrice=50000&page=0&size=20&sort=priceCents,asc"
 ```
 
-Place an order with the customer JWT:
+Add an item to the cart and check out:
+```bash
+curl -s -X PUT http://localhost:8080/api/v1/cart/items/<product-uuid> \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"quantity":2}'
+
+curl -s -X POST http://localhost:8080/api/v1/cart/checkout \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: cart-checkout-1"
+```
+
+Place a direct multi-item order with the customer JWT:
 ```bash
 curl -s -X POST http://localhost:8080/api/v1/orders \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: checkout-1" \
-  -d '{"productId":"<product-uuid>","quantity":2}'
+  -d '{"items":[{"productId":"<product-uuid-1>","quantity":2},{"productId":"<product-uuid-2>","quantity":1}]}'
 ```
 
 ## Tests

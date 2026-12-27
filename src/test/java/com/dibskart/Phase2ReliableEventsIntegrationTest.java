@@ -203,7 +203,9 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
         ResponseEntity<ApiError> failed = restTemplate.exchange(
                 baseUrl() + "/api/v1/orders",
                 HttpMethod.POST,
-                new HttpEntity<>(new PlaceOrderRequest(product.id(), 2), headers),
+                new HttpEntity<>(new PlaceOrderRequest(
+                        List.of(new PlaceOrderRequest.OrderItemRequest(product.id(), 2))
+                ), headers),
                 ApiError.class
         );
         assertThat(failed.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);

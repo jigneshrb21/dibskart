@@ -45,7 +45,9 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
 
         int totalRequests = 500;
         int workerThreads = 200;
-        String payload = objectMapper.writeValueAsString(new PlaceOrderRequest(product.id(), 1));
+        String payload = objectMapper.writeValueAsString(
+                new PlaceOrderRequest(List.of(new PlaceOrderRequest.OrderItemRequest(product.id(), 1)))
+        );
 
         CountDownLatch readyLatch = new CountDownLatch(workerThreads);
         CountDownLatch startLatch = new CountDownLatch(1);
@@ -94,7 +96,9 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
             for (HttpResponse<String> success : successes) {
                 OrderResponse order = objectMapper.readValue(success.body(), OrderResponse.class);
                 assertThat(order.status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
-                assertThat(order.quantity()).isEqualTo(1);
+                assertThat(order.totalQuantity()).isEqualTo(1);
+                assertThat(order.items()).hasSize(1);
+                assertThat(order.items().get(0).quantity()).isEqualTo(1);
             }
 
             for (HttpResponse<String> failure : failures) {
@@ -114,7 +118,7 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
                 product.id()
         );
         Integer orderCount = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM orders WHERE product_id = ?",
+                "SELECT COUNT(DISTINCT order_id) FROM order_items WHERE product_id = ?",
                 Integer.class,
                 product.id()
         );
@@ -150,7 +154,7 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
         assertThat(orderIds).hasSize(1);
 
         Integer orderCount = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM orders WHERE product_id = ?",
+                "SELECT COUNT(DISTINCT order_id) FROM order_items WHERE product_id = ?",
                 Integer.class,
                 product.id()
         );
@@ -191,7 +195,7 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
         assertThat(orderIds).hasSize(1);
 
         Integer orderCount = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM orders WHERE product_id = ?",
+                "SELECT COUNT(DISTINCT order_id) FROM order_items WHERE product_id = ?",
                 Integer.class,
                 product.id()
         );
@@ -211,7 +215,9 @@ class ConcurrencyFlashSaleIntegrationTest extends AbstractPostgresIntegrationTes
             int concurrentCalls,
             String customerToken
     ) throws Exception {
-        String payload = objectMapper.writeValueAsString(new PlaceOrderRequest(productId, quantity));
+        String payload = objectMapper.writeValueAsString(
+                new PlaceOrderRequest(List.of(new PlaceOrderRequest.OrderItemRequest(productId, quantity)))
+        );
         CountDownLatch readyLatch = new CountDownLatch(concurrentCalls);
         CountDownLatch startLatch = new CountDownLatch(1);
         List<Future<HttpResponse<String>>> futures = new ArrayList<>(concurrentCalls);
