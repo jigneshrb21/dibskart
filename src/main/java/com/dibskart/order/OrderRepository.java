@@ -1,5 +1,7 @@
 package com.dibskart.order;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -13,6 +15,22 @@ interface OrderRepository extends JpaRepository<OrderEntity, UUID> {
     Optional<OrderEntity> findByUserIdAndIdempotencyKey(UUID userId, String idempotencyKey);
 
     Optional<OrderEntity> findByIdAndUserId(UUID id, UUID userId);
+
+    Page<OrderEntity> findByUserIdOrderByCreatedAtDescIdDesc(UUID userId, Pageable pageable);
+
+    @Query(nativeQuery = true, value = """
+            SELECT status AS status,
+                   (payment_deadline_at IS NULL OR payment_deadline_at <= NOW()) AS deadlinePassed
+            FROM orders
+            WHERE id = :orderId
+            """)
+    Optional<ChargeEligibilityProjection> findChargeEligibility(@Param("orderId") UUID orderId);
+
+    interface ChargeEligibilityProjection {
+        String getStatus();
+
+        Boolean getDeadlinePassed();
+    }
 
     @Query(nativeQuery = true, value = """
             INSERT INTO orders (

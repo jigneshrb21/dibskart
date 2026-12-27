@@ -9,6 +9,7 @@ on:
       - phase-4-auth
       - phase-5a-catalog
       - phase-5b-cart
+      - phase-5c-flash-sales
   pull_request:
     branches:
       - main

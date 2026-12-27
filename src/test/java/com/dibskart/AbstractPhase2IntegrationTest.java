@@ -249,7 +249,7 @@ public abstract class AbstractPhase2IntegrationTest {
         fakePaymentGateway.reset();
         cachedDefaultCustomerToken = null;
         jdbcTemplate.execute(
-                "TRUNCATE TABLE order_activity_items, cart_items, carts, order_items, payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products, users CASCADE"
+                "TRUNCATE TABLE order_activity_items, cart_items, carts, order_items, flash_sale_user_purchases, flash_sales, payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products, users CASCADE"
         );
         adminBootstrapService.ensureBootstrapAdmin();
     }

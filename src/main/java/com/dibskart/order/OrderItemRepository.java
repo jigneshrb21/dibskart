@@ -16,9 +16,9 @@ interface OrderItemRepository extends JpaRepository<OrderItemEntity, UUID> {
 
     @Query(nativeQuery = true, value = """
             INSERT INTO order_items (
-                id, order_id, product_id, quantity, unit_price_cents, line_total_cents, currency, created_at
+                id, order_id, product_id, quantity, unit_price_cents, line_total_cents, currency, flash_sale_id, created_at
             ) VALUES (
-                :id, :orderId, :productId, :quantity, :unitPriceCents, :lineTotalCents, :currency, NOW()
+                :id, :orderId, :productId, :quantity, :unitPriceCents, :lineTotalCents, :currency, CAST(:flashSaleId AS UUID), NOW()
             )
             RETURNING *
             """)
@@ -29,6 +29,7 @@ interface OrderItemRepository extends JpaRepository<OrderItemEntity, UUID> {
             @Param("quantity") int quantity,
             @Param("unitPriceCents") long unitPriceCents,
             @Param("lineTotalCents") long lineTotalCents,
-            @Param("currency") String currency
+            @Param("currency") String currency,
+            @Param("flashSaleId") UUID flashSaleId
     );
 }

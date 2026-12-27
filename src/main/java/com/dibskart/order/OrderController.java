@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -36,6 +37,16 @@ class OrderController {
         OrderPlacementResult result = orderService.placeOrder(userId, idempotencyKey, request);
         HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
         return ResponseEntity.status(status).body(result.order());
+    }
+
+    @GetMapping
+    ResponseEntity<OrderPageResponse> listOrders(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "" + OrderService.DEFAULT_PAGE_SIZE) int size
+    ) {
+        UUID userId = requireUserId(jwt);
+        return ResponseEntity.ok(orderService.listOrders(userId, page, size));
     }
 
     @GetMapping("/{orderId}")

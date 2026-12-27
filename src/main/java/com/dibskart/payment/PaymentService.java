@@ -43,7 +43,7 @@ public class PaymentService {
                 normalizedCurrency
         );
         if (claimed.isEmpty()) {
-            log.debug("Skipping PaymentRequested for order {} because a final payment result is already saved",
+            log.debug("Skipping PaymentRequested for order {} (already finalized or not eligible for a new charge)",
                     payload.orderId());
             return;
         }

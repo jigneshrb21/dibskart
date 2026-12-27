@@ -1,10 +1,14 @@
 package com.dibskart.order;
 
 import com.dibskart.common.event.PaymentRequestedEvent;
+import com.dibskart.flashsale.FlashSaleService;
+import com.dibskart.flashsale.FlashSaleStateConflictException;
 import com.dibskart.inventory.InventoryService;
 import com.dibskart.outbox.OutboxService;
 import com.dibskart.product.ProductLookupService;
 import com.dibskart.product.ProductSnapshot;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -12,7 +16,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -24,6 +30,7 @@ class OrderTransactionService {
     private final OrderItemRepository orderItemRepository;
     private final ProductLookupService productLookupService;
     private final InventoryService inventoryService;
+    private final FlashSaleService flashSaleService;
     private final OutboxService outboxService;
     private final PaymentProperties paymentProperties;
 
@@ -32,6 +39,7 @@ class OrderTransactionService {
             OrderItemRepository orderItemRepository,
             ProductLookupService productLookupService,
             InventoryService inventoryService,
+            FlashSaleService flashSaleService,
             OutboxService outboxService,
             PaymentProperties paymentProperties
     ) {
@@ -42,6 +50,7 @@ class OrderTransactionService {
         this.orderItemRepository = orderItemRepository;
         this.productLookupService = productLookupService;
         this.inventoryService = inventoryService;
+        this.flashSaleService = flashSaleService;
         this.outboxService = outboxService;
         this.paymentProperties = paymentProperties;
     }
@@ -70,6 +79,47 @@ class OrderTransactionService {
         return toResponse(entity);
     }
 
+    @Transactional(readOnly = true)
+    OrderPageResponse listOrders(UUID userId, int page, int size) {
+        Page<OrderEntity> ordersPage = orderRepository.findByUserIdOrderByCreatedAtDescIdDesc(
+                userId,
+                PageRequest.of(page, size)
+        );
+        List<OrderEntity> orderEntities = ordersPage.getContent();
+        if (orderEntities.isEmpty()) {
+            return new OrderPageResponse(
+                    List.of(),
+                    ordersPage.getNumber(),
+                    ordersPage.getSize(),
+                    ordersPage.getTotalElements(),
+                    ordersPage.getTotalPages(),
+                    ordersPage.hasNext(),
+                    ordersPage.hasPrevious()
+            );
+        }
+
+        List<UUID> orderIds = orderEntities.stream().map(OrderEntity::getId).toList();
+        List<OrderItemEntity> allItems = orderItemRepository.findByOrderIdInOrderByOrderIdAscProductIdAsc(orderIds);
+        Map<UUID, List<OrderItemEntity>> itemsByOrderId = new LinkedHashMap<>();
+        for (OrderItemEntity item : allItems) {
+            itemsByOrderId.computeIfAbsent(item.getOrderId(), ignored -> new ArrayList<>()).add(item);
+        }
+
+        List<OrderResponse> items = orderEntities.stream()
+                .map(order -> toResponse(order, itemsByOrderId.getOrDefault(order.getId(), List.of())))
+                .toList();
+
+        return new OrderPageResponse(
+                items,
+                ordersPage.getNumber(),
+                ordersPage.getSize(),
+                ordersPage.getTotalElements(),
+                ordersPage.getTotalPages(),
+                ordersPage.hasNext(),
+                ordersPage.hasPrevious()
+        );
+    }
+
     @Transactional
     OrderResponse createPendingOrder(
             UUID userId,
@@ -91,6 +141,8 @@ class OrderTransactionService {
             throw new IllegalArgumentException("userId is required");
         }
         List<PlaceOrderRequest.OrderItemRequest> sortedItems = validateAndSortItems(rawItems);
+        List<UUID> productIds = sortedItems.stream().map(PlaceOrderRequest.OrderItemRequest::productId).toList();
+        Map<UUID, FlashSaleService.ActiveFlashSale> activeSales = flashSaleService.findActiveSalesByProductId(productIds);
 
         List<PricedLine> lines = new ArrayList<>(sortedItems.size());
         String currency = null;
@@ -105,9 +157,14 @@ class OrderTransactionService {
                 throw new MixedCurrencyOrderException(currency, product.currency());
             }
 
+            FlashSaleService.ActiveFlashSale activeSale = activeSales.get(product.id());
+            long effectiveUnitPriceCents = activeSale != null ? activeSale.salePriceCents() : product.priceCents();
+            UUID flashSaleId = activeSale != null ? activeSale.saleId() : null;
+            Integer perUserLimit = activeSale != null ? activeSale.perUserLimit() : null;
+
             long lineTotalCents;
             try {
-                lineTotalCents = Math.multiplyExact(product.priceCents(), (long) item.quantity());
+                lineTotalCents = Math.multiplyExact(effectiveUnitPriceCents, (long) item.quantity());
                 totalPriceCents = Math.addExact(totalPriceCents, lineTotalCents);
                 totalQuantity = Math.addExact(totalQuantity, item.quantity());
             } catch (ArithmeticException ex) {
@@ -117,14 +174,16 @@ class OrderTransactionService {
             lines.add(new PricedLine(
                     product.id(),
                     item.quantity(),
-                    product.priceCents(),
+                    effectiveUnitPriceCents,
                     lineTotalCents,
-                    product.currency()
+                    product.currency(),
+                    flashSaleId,
+                    perUserLimit
             ));
         }
 
         // Insert order first using PostgreSQL clock so uk_orders_user_id_idempotency_key serializes concurrent
-        // retries per user and payment_deadline_at is anchored to PostgreSQL NOW() before touching inventory.
+        // retries per user and payment_deadline_at is anchored to PostgreSQL NOW() before touching sales/inventory.
         UUID orderId = UUID.randomUUID();
         OrderEntity savedOrder = orderRepository.insertPendingOrder(
                 orderId,
@@ -137,6 +196,42 @@ class OrderTransactionService {
                 paymentProperties.timeoutMs()
         );
 
+        boolean hasRegularPricedLine = lines.stream().anyMatch(line -> line.flashSaleId() == null);
+        if (hasRegularPricedLine) {
+            Map<UUID, FlashSaleService.ActiveFlashSale> recheckedActive =
+                    flashSaleService.findActiveSalesByProductId(productIds);
+            for (PricedLine line : lines) {
+                if (line.flashSaleId() == null && recheckedActive.containsKey(line.productId())) {
+                    throw new FlashSaleStateConflictException(line.productId());
+                }
+            }
+        }
+
+        // Strict global lock order across all transactions:
+        // 1) flash_sales (ascending productId.toString())
+        // 2) flash_sale_user_purchases (ascending flashSaleId.toString())
+        // 3) inventory (ascending productId.toString())
+        for (PricedLine line : lines) {
+            if (line.flashSaleId() != null) {
+                flashSaleService.reserveSaleStock(line.productId(), line.flashSaleId(), line.quantity());
+            }
+        }
+
+        lines.stream()
+                .filter(line -> line.flashSaleId() != null)
+                .sorted(Comparator.comparing(line -> line.flashSaleId().toString()))
+                .forEach(line -> flashSaleService.reserveUserAllowance(
+                        line.flashSaleId(),
+                        line.productId(),
+                        userId,
+                        line.quantity(),
+                        line.perUserLimit()
+                ));
+
+        for (PricedLine line : lines) {
+            inventoryService.deductStock(line.productId(), line.quantity());
+        }
+
         List<OrderItemEntity> savedItems = new ArrayList<>(lines.size());
         for (PricedLine line : lines) {
             savedItems.add(orderItemRepository.insertOrderItem(
@@ -146,14 +241,9 @@ class OrderTransactionService {
                     line.quantity(),
                     line.unitPriceCents(),
                     line.lineTotalCents(),
-                    line.currency()
+                    line.currency(),
+                    line.flashSaleId()
             ));
-        }
-
-        // Reserve stock in consistent ascending productId.toString() order to avoid deadlocks;
-        // insufficient stock on any item rolls back the entire transaction.
-        for (PricedLine line : lines) {
-            inventoryService.deductStock(line.productId(), line.quantity());
         }
 
         List<PaymentRequestedEvent.Payload.Item> eventItems = lines.stream()
@@ -250,7 +340,9 @@ class OrderTransactionService {
             int quantity,
             long unitPriceCents,
             long lineTotalCents,
-            String currency
+            String currency,
+            UUID flashSaleId,
+            Integer perUserLimit
     ) {
     }
 }

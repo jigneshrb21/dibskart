@@ -1,4 +1,4 @@
-# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4, Phase 5A & Phase 5B)
+# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4, Phase 5A, Phase 5B & Phase 5C)
 
 Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular monolith backed by PostgreSQL, Flyway, and Apache Kafka (KRaft).
 
@@ -9,9 +9,10 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
   - `com.dibskart.product` — Product creation (`ADMIN` only), paginated/filtered product queries (with literal `%`/`_` escaping), and `ProductLookupService`.
   - `com.dibskart.inventory` — Stock addition (`ADMIN` only), atomic conditional PostgreSQL stock deduction, compensating stock release, and batch `inStock` lookup (`InventoryService`).
   - `com.dibskart.catalog` — Public product browsing and search (`GET /api/v1/products`, `GET /api/v1/products/{id}`) composing `product` and `inventory` without circular dependencies and returning stable DTOs with `inStock` booleans.
-  - `com.dibskart.cart` — Per-user shopping cart (`carts`, `cart_items`, no stock reservation, server-side pricing at view/checkout, row-level `FOR UPDATE` locking on all mutations and checkout, and atomic cart clearing on checkout).
-  - `com.dibskart.order` — Authenticated multi-item order placement (`orders`, `order_items`) scoped to the JWT subject (`user_id`), consistent ascending `productId` stock reservation/release order across placement, payment decline, and batch expiry, per-user idempotency (`uk_orders_user_id_idempotency_key`), owner-scoped order lookup (`404` for other users' orders), `OrderStatus` state machine (`PENDING_PAYMENT -> CONFIRMED | CANCELLED | EXPIRED`), `OrderSagaService`, and `OrderExpiryScheduler`.
-  - `com.dibskart.payment` — Simulated payment processor consuming `payments.requests` (`PaymentRequested`, `PaymentRefundRequested`), calling `PaymentGateway` (`FakePaymentGateway`) outside any database transaction with idempotency keys, saving `payments` / `payment_refunds`, publishing `PaymentSucceeded` / `PaymentFailed` via the outbox, and running `PaymentRecoveryScheduler` to recover stale `PROCESSING` payments and refunds.
+  - `com.dibskart.cart` — Per-user shopping cart (`carts`, `cart_items`, no stock reservation, live server pricing at view/checkout, row-level `FOR UPDATE` locking on all mutations and checkout, and atomic cart clearing on checkout).
+  - `com.dibskart.flashsale` — Time-windowed flash sales (`flash_sales`, `flash_sale_user_purchases`) judged by PostgreSQL `NOW()`, PostgreSQL `btree_gist` non-overlapping window constraint per product, cap on normal inventory (rejects with `409 FLASH_SALE_SOLD_OUT` when exhausted rather than falling back to regular price), and per-user quantity limits enforced on both first insert and subsequent updates.
+  - `com.dibskart.order` — Authenticated multi-item order placement (`orders`, `order_items`) scoped to the JWT subject (`user_id`), paginated newest-first order history (`GET /api/v1/orders`, no N+1 queries), global lock ordering (`carts -> orders -> flash_sales -> flash_sale_user_purchases -> inventory`), per-user idempotency (`uk_orders_user_id_idempotency_key`), owner-scoped order lookup (`404` for other users' orders), `OrderPaymentEligibilityService` for the payment module, `OrderSagaService` releasing inventory, sale quantity, and user allowance at most once, and `OrderExpiryScheduler`.
+  - `com.dibskart.payment` — Simulated payment processor consuming `payments.requests` (`PaymentRequested`, `PaymentRefundRequested`), verifying via `OrderPaymentEligibilityService` before starting a new charge (never charging if the order is no longer `PENDING_PAYMENT` or past its deadline, while still retrying already-`PROCESSING` payments with the same key), calling `PaymentGateway` (`FakePaymentGateway`) outside any database transaction, saving `payments` / `payment_refunds`, publishing `PaymentSucceeded` / `PaymentFailed` via the outbox, and running `PaymentRecoveryScheduler` to recover stale `PROCESSING` payments and refunds.
   - `com.dibskart.outbox` — Transactional outbox (`outbox_events`), multi-instance safe lease claiming (`FOR UPDATE SKIP LOCKED` + `locked_by` ownership fencing), and event-type topic routing (`payments.requests`, `payments.results`, and `orders.events` exclusively for `OrderConfirmed`).
   - `com.dibskart.activity` — Kafka consumer recording idempotent order activity (`order_activity` and `order_activity_items` with `ON CONFLICT DO NOTHING`), routing malformed/invalid messages straight to the matching `.DLT` topic and retrying transient/database errors with exponential backoff.
   - `com.dibskart.common` — Consistent `ApiError` JSON responses via `@RestControllerAdvice` and shared event contracts.
@@ -30,12 +31,15 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
 - `GET /api/v1/products/{id}` — Public single-product lookup with `inStock` boolean (`404` if unknown).
 - `POST /api/v1/products` — Create a product (`ADMIN` role required).
 - `POST /api/v1/inventory/{productId}/stock` — Add stock (`ADMIN` role required; `1..1,000,000` per request, guarded against integer overflow).
-- `GET /api/v1/cart` — View the authenticated user's cart with live server prices and `inStock` flags.
+- `GET /api/v1/cart` — View the authenticated user's cart with live server prices (including active flash sales) and `inStock` flags.
 - `PUT /api/v1/cart/items/{productId}` — Set item quantity (`1..1,000`; max `50` distinct items; same currency required).
 - `DELETE /api/v1/cart/items/{productId}` — Remove an item from the cart.
 - `DELETE /api/v1/cart` — Clear the cart.
-- `POST /api/v1/cart/checkout` — Create one order from the cart and clear it atomically (requires `Idempotency-Key`; returns `201` on creation or `200` on replay).
-- `POST /api/v1/orders` — Place a multi-item order for the authenticated JWT user (`items`: `1..50` distinct items, `1..1,000` units each, single currency). Requires `Idempotency-Key` header (unique per user). Returns `201 Created` for new orders and `200 OK` on idempotent replay.
+- `POST /api/v1/cart/checkout` — Create one order from the cart and clear it atomically (requires `Idempotency-Key`; returns `201` on creation or `200` on replay). The price is fixed at checkout using PostgreSQL `NOW()`, even if the cart previously showed a sale price that has since ended (while idempotent retries of an already-placed order return the saved checkout price).
+- `POST /api/v1/flash-sales` — Create a flash sale for a product (`ADMIN` role required; requires `salePriceCents` strictly below normal price, future `endsAt > startsAt`, `saleQuantity >= 1`, `perUserLimit >= 1`, non-overlapping window for the product).
+- `GET /api/v1/flash-sales` — Public paginated list of active and upcoming flash sales ordered by `startsAt ASC, id ASC` (`page`, `size` default `20` / max `100`, max offset `10,000`).
+- `POST /api/v1/orders` — Place a multi-item order for the authenticated JWT user (`items`: `1..50` distinct items, `1..1,000` units each, single currency). Requires `Idempotency-Key` header (unique per user). Returns `201 Created` for new orders and `200 OK` on idempotent replay. Uses the active flash-sale price and limits if active at checkout.
+- `GET /api/v1/orders` — List the authenticated JWT user's order history, newest first (`createdAt DESC, id DESC`), paginated (`page`, `size` default `20` / max `100`, max offset `10,000`).
 - `GET /api/v1/orders/{orderId}` — Fetch order details belonging to the authenticated JWT user (`404` if missing or owned by another user).
 
 ## Local Setup
@@ -98,6 +102,22 @@ curl -s -X POST http://localhost:8080/api/v1/orders \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: checkout-1" \
   -d '{"items":[{"productId":"<product-uuid-1>","quantity":2},{"productId":"<product-uuid-2>","quantity":1}]}'
+```
+
+List the customer's order history (newest first):
+```bash
+curl -s "http://localhost:8080/api/v1/orders?page=0&size=20" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Create a flash sale (ADMIN JWT) and list active/upcoming sales (public):
+```bash
+curl -s -X POST http://localhost:8080/api/v1/flash-sales \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"productId":"<product-uuid-1>","salePriceCents":1500,"startsAt":"2026-12-27T19:00:00Z","endsAt":"2026-12-27T20:00:00Z","saleQuantity":50,"perUserLimit":2}'
+
+curl -s "http://localhost:8080/api/v1/flash-sales?page=0&size=20"
 ```
 
 ## Tests

@@ -1,5 +1,6 @@
 package com.dibskart.cart;
 
+import com.dibskart.flashsale.FlashSaleService;
 import com.dibskart.inventory.InventoryService;
 import com.dibskart.order.MixedCurrencyOrderException;
 import com.dibskart.order.OrderPlacementResult;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -26,6 +28,7 @@ class CartTransactionService {
     private final CartItemRepository cartItemRepository;
     private final ProductLookupService productLookupService;
     private final InventoryService inventoryService;
+    private final FlashSaleService flashSaleService;
     private final OrderService orderService;
 
     CartTransactionService(
@@ -33,12 +36,14 @@ class CartTransactionService {
             CartItemRepository cartItemRepository,
             ProductLookupService productLookupService,
             InventoryService inventoryService,
+            FlashSaleService flashSaleService,
             OrderService orderService
     ) {
         this.cartRepository = cartRepository;
         this.cartItemRepository = cartItemRepository;
         this.productLookupService = productLookupService;
         this.inventoryService = inventoryService;
+        this.flashSaleService = flashSaleService;
         this.orderService = orderService;
     }
 
@@ -153,6 +158,7 @@ class CartTransactionService {
 
         List<UUID> productIds = entities.stream().map(CartItemEntity::getProductId).toList();
         Set<UUID> inStockIds = inventoryService.findInStockProductIds(productIds);
+        Map<UUID, FlashSaleService.ActiveFlashSale> activeSales = flashSaleService.findActiveSalesByProductId(productIds);
 
         List<CartResponse.CartItemResponse> items = new ArrayList<>(entities.size());
         String currency = null;
@@ -164,9 +170,11 @@ class CartTransactionService {
             if (currency == null) {
                 currency = product.currency();
             }
+            FlashSaleService.ActiveFlashSale activeSale = activeSales.get(product.id());
+            long effectiveUnitPriceCents = activeSale != null ? activeSale.salePriceCents() : product.priceCents();
             long lineTotal;
             try {
-                lineTotal = Math.multiplyExact(product.priceCents(), (long) entity.getQuantity());
+                lineTotal = Math.multiplyExact(effectiveUnitPriceCents, (long) entity.getQuantity());
                 estimatedTotal = Math.addExact(estimatedTotal, lineTotal);
                 totalQuantity = Math.addExact(totalQuantity, entity.getQuantity());
             } catch (ArithmeticException ex) {
@@ -177,7 +185,7 @@ class CartTransactionService {
                     product.sku(),
                     product.name(),
                     entity.getQuantity(),
-                    product.priceCents(),
+                    effectiveUnitPriceCents,
                     lineTotal,
                     product.currency(),
                     inStockIds.contains(product.id())

@@ -34,6 +34,9 @@ class OrderItemEntity {
     @Column(name = "currency", nullable = false, updatable = false, length = 3)
     private String currency;
 
+    @Column(name = "flash_sale_id", updatable = false)
+    private UUID flashSaleId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -66,6 +69,10 @@ class OrderItemEntity {
 
     String getCurrency() {
         return currency;
+    }
+
+    UUID getFlashSaleId() {
+        return flashSaleId;
     }
 
     Instant getCreatedAt() {

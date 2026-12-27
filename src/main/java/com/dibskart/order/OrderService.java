@@ -23,6 +23,9 @@ public class OrderService {
     public static final int MAX_DISTINCT_ITEMS_PER_ORDER = 50;
     public static final int MAX_ORDER_QUANTITY = 1_000;
     public static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+    public static final int DEFAULT_PAGE_SIZE = 20;
+    public static final int MAX_PAGE_SIZE = 100;
+    public static final int MAX_PAGE_OFFSET = 10_000;
     public static final String IDEMPOTENCY_CONSTRAINT_NAME = "uk_orders_user_id_idempotency_key";
 
     private final OrderTransactionService orderTransactionService;
@@ -102,6 +105,25 @@ public class OrderService {
             throw new IllegalArgumentException("Authenticated userId is required");
         }
         return orderTransactionService.getOrder(userId, orderId);
+    }
+
+    public OrderPageResponse listOrders(UUID userId, int page, int size) {
+        if (userId == null) {
+            throw new IllegalArgumentException("Authenticated userId is required");
+        }
+        if (page < 0) {
+            throw new InvalidOrderQueryException("page must be >= 0");
+        }
+        if (size < 1 || size > MAX_PAGE_SIZE) {
+            throw new InvalidOrderQueryException("size must be between 1 and " + MAX_PAGE_SIZE);
+        }
+        long offset = (long) page * (long) size;
+        if (offset > MAX_PAGE_OFFSET) {
+            throw new InvalidOrderQueryException(
+                    "Requested page offset (" + offset + ") exceeds maximum allowed depth of " + MAX_PAGE_OFFSET
+            );
+        }
+        return orderTransactionService.listOrders(userId, page, size);
     }
 
     public String normalizeAndValidateIdempotencyKey(String rawKey) {

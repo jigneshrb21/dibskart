@@ -5,6 +5,7 @@ import com.dibskart.common.event.OrderConfirmedEvent;
 import com.dibskart.common.event.PaymentFailedEvent;
 import com.dibskart.common.event.PaymentRefundRequestedEvent;
 import com.dibskart.common.event.PaymentSucceededEvent;
+import com.dibskart.flashsale.FlashSaleService;
 import com.dibskart.inventory.InventoryService;
 import com.dibskart.outbox.OutboxService;
 import org.slf4j.Logger;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 public class OrderSagaService {
@@ -28,6 +30,7 @@ public class OrderSagaService {
     private final OrderItemRepository orderItemRepository;
     private final SagaProcessedEventRepository processedEventRepository;
     private final InventoryService inventoryService;
+    private final FlashSaleService flashSaleService;
     private final OutboxService outboxService;
 
     OrderSagaService(
@@ -35,12 +38,14 @@ public class OrderSagaService {
             OrderItemRepository orderItemRepository,
             SagaProcessedEventRepository processedEventRepository,
             InventoryService inventoryService,
+            FlashSaleService flashSaleService,
             OutboxService outboxService
     ) {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
         this.processedEventRepository = processedEventRepository;
         this.inventoryService = inventoryService;
+        this.flashSaleService = flashSaleService;
         this.outboxService = outboxService;
     }
 
@@ -100,7 +105,7 @@ public class OrderSagaService {
         Optional<OrderEntity> expiredNow = orderRepository.expireIfPendingPastDeadline(payload.orderId());
         if (expiredNow.isPresent()) {
             OrderEntity order = expiredNow.get();
-            releaseOrderItemsStock(order.getId());
+            releaseOrderItemsStock(order.getId(), order.getUserId());
             outboxService.enqueuePaymentRefundRequested(new PaymentRefundRequestedEvent.Payload(
                     order.getId(),
                     payload.amountCents(),
@@ -145,7 +150,7 @@ public class OrderSagaService {
 
         Optional<OrderEntity> cancelled = orderRepository.cancelIfPending(payload.orderId());
         if (cancelled.isPresent()) {
-            releaseOrderItemsStock(cancelled.get().getId());
+            releaseOrderItemsStock(cancelled.get().getId(), cancelled.get().getUserId());
             return;
         }
 
@@ -163,26 +168,75 @@ public class OrderSagaService {
             return 0;
         }
 
+        Map<UUID, UUID> orderUserById = expiredOrders.stream()
+                .collect(Collectors.toMap(OrderEntity::getId, OrderEntity::getUserId));
         List<UUID> orderIds = expiredOrders.stream().map(OrderEntity::getId).toList();
         List<OrderItemEntity> items = orderItemRepository.findByOrderIdInOrderByOrderIdAscProductIdAsc(orderIds);
 
-        // Aggregate and lock inventory rows in deterministic ascending productId.toString() order to avoid deadlocks.
-        Map<UUID, Integer> stockToReleaseByProduct = new TreeMap<>(Comparator.comparing(UUID::toString));
-        for (OrderItemEntity item : items) {
-            stockToReleaseByProduct.merge(item.getProductId(), item.getQuantity(), Integer::sum);
-        }
-        for (Map.Entry<UUID, Integer> entry : stockToReleaseByProduct.entrySet()) {
-            inventoryService.releaseStock(entry.getKey(), entry.getValue());
-        }
+        releaseResourcesForItems(items, orderUserById);
         return expiredOrders.size();
     }
 
-    private void releaseOrderItemsStock(UUID orderId) {
-        List<OrderItemEntity> items = orderItemRepository.findByOrderIdOrderByProductIdAsc(orderId).stream()
-                .sorted(Comparator.comparing(item -> item.getProductId().toString()))
-                .toList();
+    private void releaseOrderItemsStock(UUID orderId, UUID userId) {
+        List<OrderItemEntity> items = orderItemRepository.findByOrderIdOrderByProductIdAsc(orderId);
+        releaseResourcesForItems(items, Map.of(orderId, userId));
+    }
+
+    private void releaseResourcesForItems(List<OrderItemEntity> items, Map<UUID, UUID> orderUserById) {
+        Map<SaleReleaseKey, Integer> flashSaleReleases = new TreeMap<>(
+                Comparator.comparing((SaleReleaseKey key) -> key.productId().toString())
+                        .thenComparing(key -> key.flashSaleId().toString())
+        );
+        Map<UserSaleReleaseKey, Integer> userPurchaseReleases = new TreeMap<>(
+                Comparator.comparing((UserSaleReleaseKey key) -> key.flashSaleId().toString())
+                        .thenComparing(key -> key.userId().toString())
+        );
+        Map<UUID, Integer> stockReleases = new TreeMap<>(Comparator.comparing(UUID::toString));
+
         for (OrderItemEntity item : items) {
-            inventoryService.releaseStock(item.getProductId(), item.getQuantity());
+            if (item.getFlashSaleId() != null) {
+                UUID orderUserId = orderUserById.get(item.getOrderId());
+                if (orderUserId == null) {
+                    throw new IllegalStateException(
+                            "Missing userId while releasing flash sale reservation for order " + item.getOrderId()
+                    );
+                }
+                flashSaleReleases.merge(
+                        new SaleReleaseKey(item.getProductId(), item.getFlashSaleId()),
+                        item.getQuantity(),
+                        Integer::sum
+                );
+                userPurchaseReleases.merge(
+                        new UserSaleReleaseKey(item.getFlashSaleId(), orderUserId),
+                        item.getQuantity(),
+                        Integer::sum
+                );
+            }
+            stockReleases.merge(item.getProductId(), item.getQuantity(), Integer::sum);
         }
+
+        // Strict global lock order across all transactions:
+        // 1) flash_sales (productId, flashSaleId)
+        // 2) flash_sale_user_purchases (flashSaleId, userId)
+        // 3) inventory (productId)
+        for (Map.Entry<SaleReleaseKey, Integer> entry : flashSaleReleases.entrySet()) {
+            flashSaleService.releaseSaleStock(entry.getKey().flashSaleId(), entry.getValue());
+        }
+        for (Map.Entry<UserSaleReleaseKey, Integer> entry : userPurchaseReleases.entrySet()) {
+            flashSaleService.releaseUserAllowance(
+                    entry.getKey().flashSaleId(),
+                    entry.getKey().userId(),
+                    entry.getValue()
+            );
+        }
+        for (Map.Entry<UUID, Integer> entry : stockReleases.entrySet()) {
+            inventoryService.releaseStock(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private record SaleReleaseKey(UUID productId, UUID flashSaleId) {
+    }
+
+    private record UserSaleReleaseKey(UUID flashSaleId, UUID userId) {
     }
 }

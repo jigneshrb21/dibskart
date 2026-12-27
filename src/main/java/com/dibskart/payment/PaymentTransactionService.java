@@ -2,7 +2,10 @@ package com.dibskart.payment;
 
 import com.dibskart.common.event.PaymentFailedEvent;
 import com.dibskart.common.event.PaymentSucceededEvent;
+import com.dibskart.order.OrderPaymentEligibilityService;
 import com.dibskart.outbox.OutboxService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,17 +19,22 @@ import java.util.stream.Collectors;
 @Service
 public class PaymentTransactionService {
 
+    private static final Logger log = LoggerFactory.getLogger(PaymentTransactionService.class);
+
     private final PaymentRepository paymentRepository;
     private final PaymentRefundRepository paymentRefundRepository;
+    private final OrderPaymentEligibilityService orderPaymentEligibilityService;
     private final OutboxService outboxService;
 
     PaymentTransactionService(
             PaymentRepository paymentRepository,
             PaymentRefundRepository paymentRefundRepository,
+            OrderPaymentEligibilityService orderPaymentEligibilityService,
             OutboxService outboxService
     ) {
         this.paymentRepository = paymentRepository;
         this.paymentRefundRepository = paymentRefundRepository;
+        this.orderPaymentEligibilityService = orderPaymentEligibilityService;
         this.outboxService = outboxService;
     }
 
@@ -37,6 +45,34 @@ public class PaymentTransactionService {
             long amountCents,
             String currency
     ) {
+        Optional<PaymentEntity> existing = paymentRepository.findByOrderId(orderId);
+        if (existing.isPresent()) {
+            PaymentEntity current = existing.get();
+            // An already PROCESSING payment must still be retried with the same key even if the deadline
+            // has passed or the order expired, because the gateway charge may already have succeeded.
+            if (current.getStatus() != PaymentStatus.PROCESSING) {
+                return Optional.empty();
+            }
+            return Optional.of(current);
+        }
+
+        OrderPaymentEligibilityService.ChargeEligibility eligibility =
+                orderPaymentEligibilityService.checkChargeEligibility(orderId);
+        if (!eligibility.isEligible()) {
+            switch (eligibility.decision()) {
+                case ORDER_NOT_FOUND ->
+                        log.warn("Skipping new charge for order {}: order not found", orderId);
+                case NOT_PENDING_PAYMENT ->
+                        log.info("Skipping new charge for order {}: order status is {} instead of PENDING_PAYMENT",
+                                orderId, eligibility.currentStatus());
+                case DEADLINE_PASSED ->
+                        log.info("Skipping new charge for order {}: payment deadline has already passed", orderId);
+                case ELIGIBLE -> {
+                }
+            }
+            return Optional.empty();
+        }
+
         paymentRepository.insertProcessingIfAbsent(
                 UUID.randomUUID(),
                 orderId,
