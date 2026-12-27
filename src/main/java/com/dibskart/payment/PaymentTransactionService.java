@@ -6,8 +6,12 @@ import com.dibskart.outbox.OutboxService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class PaymentTransactionService {
@@ -118,6 +122,51 @@ public class PaymentTransactionService {
         }
     }
 
+    @Transactional(readOnly = true)
+    public List<StalePayment> findStaleProcessingPayments(long staleAgeMs, int batchSize) {
+        return paymentRepository.findStaleProcessing(staleAgeMs, batchSize).stream()
+                .map(p -> new StalePayment(p.getOrderId(), p.getAmountCents(), p.getCurrency()))
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<StaleRefund> findStaleProcessingRefunds(long staleAgeMs, int batchSize) {
+        List<PaymentRefundEntity> stale = paymentRefundRepository.findStaleProcessing(staleAgeMs, batchSize);
+        if (stale.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> paymentIds = stale.stream().map(PaymentRefundEntity::getPaymentId).distinct().toList();
+        Map<UUID, PaymentEntity> paymentsById = paymentRepository.findAllById(paymentIds).stream()
+                .collect(Collectors.toMap(PaymentEntity::getId, Function.identity()));
+        return stale.stream()
+                .map(refund -> {
+                    PaymentEntity payment = paymentsById.get(refund.getPaymentId());
+                    String gatewayRef = payment == null ? null : payment.getGatewayReference();
+                    return new StaleRefund(
+                            refund.getOrderId(),
+                            refund.getPaymentId(),
+                            gatewayRef,
+                            refund.getAmountCents(),
+                            refund.getCurrency(),
+                            refund.getReason()
+                    );
+                })
+                .toList();
+    }
+
     public record RefundClaim(UUID paymentId, String gatewayReference) {
+    }
+
+    public record StalePayment(UUID orderId, long amountCents, String currency) {
+    }
+
+    public record StaleRefund(
+            UUID orderId,
+            UUID paymentId,
+            String gatewayReference,
+            long amountCents,
+            String currency,
+            String reason
+    ) {
     }
 }

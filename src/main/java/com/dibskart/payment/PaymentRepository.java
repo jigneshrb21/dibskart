@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -73,5 +74,18 @@ interface PaymentRepository extends JpaRepository<PaymentEntity, UUID> {
     int markRefunded(
             @Param("orderId") UUID orderId,
             @Param("refundReference") String refundReference
+    );
+
+    @Query(nativeQuery = true, value = """
+            SELECT *
+            FROM payments
+            WHERE status = 'PROCESSING'
+              AND updated_at <= NOW() - (:staleAgeMs * INTERVAL '1 millisecond')
+            ORDER BY updated_at ASC, id ASC
+            LIMIT :batchSize
+            """)
+    List<PaymentEntity> findStaleProcessing(
+            @Param("staleAgeMs") long staleAgeMs,
+            @Param("batchSize") int batchSize
     );
 }

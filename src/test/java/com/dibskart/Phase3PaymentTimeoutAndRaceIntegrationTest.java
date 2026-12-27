@@ -3,10 +3,12 @@ package com.dibskart;
 import com.dibskart.order.OrderExpiryScheduler;
 import com.dibskart.order.OrderPaymentResultsConsumer;
 import com.dibskart.order.OrderResponse;
+import com.dibskart.order.OrderSagaService;
 import com.dibskart.order.OrderStatus;
 import com.dibskart.payment.PaymentGateway;
 import com.dibskart.product.ProductResponse;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.annotation.DirtiesContext;
@@ -19,6 +21,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -30,6 +34,9 @@ import static org.mockito.Mockito.doAnswer;
         "dibskart.payment.expiry-poll-interval-ms=100"
 })
 class Phase3PaymentTimeoutAndRaceIntegrationTest extends AbstractPhase2IntegrationTest {
+
+    @Autowired
+    private OrderSagaService orderSagaService;
 
     @MockitoSpyBean
     private OrderPaymentResultsConsumer orderPaymentResultsConsumer;
@@ -103,30 +110,35 @@ class Phase3PaymentTimeoutAndRaceIntegrationTest extends AbstractPhase2Integrati
 
         // Synchronize PaymentSucceeded consumption and OrderExpiryScheduler so they contend on the same order row.
         CyclicBarrier raceBarrier = new CyclicBarrier(2);
-        AtomicBoolean raceArmed = new AtomicBoolean(true);
+        AtomicBoolean consumerWaiting = new AtomicBoolean(true);
+        AtomicBoolean schedulerWaiting = new AtomicBoolean(true);
+        AtomicReference<Throwable> barrierFailure = new AtomicReference<>();
 
         doAnswer(invocation -> {
-            if (raceArmed.get()) {
+            if (consumerWaiting.compareAndSet(true, false)) {
                 try {
                     raceBarrier.await(10, TimeUnit.SECONDS);
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    barrierFailure.compareAndSet(null, ex);
+                    throw new AssertionError("Payment consumer race barrier failed", ex);
                 }
             }
             return invocation.callRealMethod();
         }).when(orderPaymentResultsConsumer).onMessage(any());
 
         doAnswer(invocation -> {
-            if (raceArmed.get()) {
+            if (schedulerWaiting.get()) {
                 Integer eligible = jdbcTemplate.queryForObject(
                         "SELECT COUNT(*) FROM orders WHERE status = 'PENDING_PAYMENT' AND payment_deadline_at <= NOW()",
                         Integer.class
                 );
-                if (eligible != null && eligible > 0) {
+                if (eligible != null && eligible > 0 && schedulerWaiting.compareAndSet(true, false)) {
                     try {
                         raceBarrier.await(10, TimeUnit.SECONDS);
-                    } catch (Exception ignored) {
+                    } catch (Exception ex) {
+                        barrierFailure.compareAndSet(null, ex);
+                        throw new AssertionError("Expiry scheduler race barrier failed", ex);
                     }
-                    raceArmed.set(false);
                 }
             }
             return invocation.callRealMethod();
@@ -192,9 +204,86 @@ class Phase3PaymentTimeoutAndRaceIntegrationTest extends AbstractPhase2Integrati
                 orderId
         );
 
+        assertThat(barrierFailure.get()).isNull();
+        assertThat(consumerWaiting.get()).isFalse();
+        assertThat(schedulerWaiting.get()).isFalse();
         assertThat(finalOrderStatus).isEqualTo("EXPIRED");
         assertThat(finalStock).isEqualTo(10);
         assertThat(activityCount).isZero();
         assertThat(refundCount).isEqualTo(1);
+    }
+
+    @Test
+    void orderConfirmedBeforeDeadlineIsNeverExpiredAfterwardsAndStockStaysReserved() throws Exception {
+        ProductResponse product = createProductAndAddStock("P3-CONFIRMED-NO-EXPIRE", 10);
+
+        AtomicInteger postDeadlineSchedulerRuns = new AtomicInteger(0);
+        AtomicBoolean deadlinePassed = new AtomicBoolean(false);
+        doAnswer(invocation -> {
+            Object res = invocation.callRealMethod();
+            if (deadlinePassed.get()) {
+                postDeadlineSchedulerRuns.incrementAndGet();
+            }
+            return res;
+        }).when(orderExpiryScheduler).scheduledExpireOrders();
+
+        ResponseEntity<OrderResponse> createdRes = placeOrder(product.id(), 3, "p3-confirmed-before-deadline");
+        assertThat(createdRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(createdRes.getBody().status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
+        UUID orderId = createdRes.getBody().id();
+
+        awaitCondition(Duration.ofSeconds(10), "order confirmed before deadline", () -> {
+            String status = jdbcTemplate.queryForObject(
+                    "SELECT status FROM orders WHERE id = ?",
+                    String.class,
+                    orderId
+            );
+            Integer activity = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM order_activity WHERE order_id = ?",
+                    Integer.class,
+                    orderId
+            );
+            return "CONFIRMED".equals(status) && activity != null && activity == 1;
+        });
+
+        awaitCondition(Duration.ofSeconds(5), "PostgreSQL clock passes order payment deadline", () -> {
+            Integer past = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM orders WHERE id = ? AND payment_deadline_at <= NOW()",
+                    Integer.class,
+                    orderId
+            );
+            return past != null && past == 1;
+        });
+
+        deadlinePassed.set(true);
+        awaitCondition(Duration.ofSeconds(5), "expiry scheduler polls after deadline passed",
+                () -> postDeadlineSchedulerRuns.get() >= 3);
+        assertThat(orderSagaService.expireTimedOutOrders(50)).isZero();
+
+        String statusAfterDeadline = jdbcTemplate.queryForObject(
+                "SELECT status FROM orders WHERE id = ?",
+                String.class,
+                orderId
+        );
+        Integer stockAfterDeadline = jdbcTemplate.queryForObject(
+                "SELECT available_quantity FROM inventory WHERE product_id = ?",
+                Integer.class,
+                product.id()
+        );
+        Integer refundRows = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM payment_refunds WHERE order_id = ?",
+                Integer.class,
+                orderId
+        );
+        String paymentStatus = jdbcTemplate.queryForObject(
+                "SELECT status FROM payments WHERE order_id = ?",
+                String.class,
+                orderId
+        );
+
+        assertThat(statusAfterDeadline).isEqualTo("CONFIRMED");
+        assertThat(stockAfterDeadline).isEqualTo(7);
+        assertThat(refundRows).isZero();
+        assertThat(paymentStatus).isEqualTo("SUCCEEDED");
     }
 }

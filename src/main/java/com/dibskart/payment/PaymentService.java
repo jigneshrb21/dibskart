@@ -7,8 +7,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.UUID;
 
 @Service
 public class PaymentService {
@@ -46,15 +48,7 @@ public class PaymentService {
             return;
         }
 
-        // Gateway calls must happen outside any database transaction.
-        PaymentGateway.ChargeResult result = paymentGateway.charge(new PaymentGateway.ChargeRequest(
-                payload.orderId().toString(),
-                payload.orderId(),
-                payload.amountCents(),
-                normalizedCurrency
-        ));
-
-        paymentTransactionService.recordChargeResult(payload.orderId(), result);
+        chargeAndSave(payload.orderId(), payload.amountCents(), normalizedCurrency);
     }
 
     public void handlePaymentRefundRequested(PaymentRefundRequestedEvent event) {
@@ -83,17 +77,85 @@ public class PaymentService {
             return;
         }
 
-        // Gateway calls must happen outside any database transaction.
-        PaymentGateway.RefundResult result = paymentGateway.refund(new PaymentGateway.RefundRequest(
-                "refund:" + payload.orderId(),
+        refundAndSave(
                 payload.orderId(),
                 claimed.get().paymentId(),
                 claimed.get().gatewayReference(),
                 payload.amountCents(),
                 normalizedCurrency,
                 payload.reason()
-        ));
+        );
+    }
 
-        paymentTransactionService.recordRefundResult(payload.orderId(), result);
+    public RecoveryResult recoverStaleProcessing(long staleAgeMs, int batchSize) {
+        List<PaymentTransactionService.StalePayment> stalePayments =
+                paymentTransactionService.findStaleProcessingPayments(staleAgeMs, batchSize);
+        int recoveredPayments = 0;
+        for (PaymentTransactionService.StalePayment stale : stalePayments) {
+            try {
+                chargeAndSave(stale.orderId(), stale.amountCents(), stale.currency());
+                recoveredPayments++;
+            } catch (Exception ex) {
+                log.warn("Failed recovering stale PROCESSING payment for order {}: {}",
+                        stale.orderId(), ex.getMessage());
+            }
+        }
+
+        List<PaymentTransactionService.StaleRefund> staleRefunds =
+                paymentTransactionService.findStaleProcessingRefunds(staleAgeMs, batchSize);
+        int recoveredRefunds = 0;
+        for (PaymentTransactionService.StaleRefund stale : staleRefunds) {
+            try {
+                refundAndSave(
+                        stale.orderId(),
+                        stale.paymentId(),
+                        stale.gatewayReference(),
+                        stale.amountCents(),
+                        stale.currency(),
+                        stale.reason()
+                );
+                recoveredRefunds++;
+            } catch (Exception ex) {
+                log.warn("Failed recovering stale PROCESSING refund for order {}: {}",
+                        stale.orderId(), ex.getMessage());
+            }
+        }
+
+        return new RecoveryResult(recoveredPayments, recoveredRefunds);
+    }
+
+    private void chargeAndSave(UUID orderId, long amountCents, String currency) {
+        // Gateway calls must happen outside any database transaction.
+        PaymentGateway.ChargeResult result = paymentGateway.charge(new PaymentGateway.ChargeRequest(
+                orderId.toString(),
+                orderId,
+                amountCents,
+                currency
+        ));
+        paymentTransactionService.recordChargeResult(orderId, result);
+    }
+
+    private void refundAndSave(
+            UUID orderId,
+            UUID paymentId,
+            String gatewayReference,
+            long amountCents,
+            String currency,
+            String reason
+    ) {
+        // Gateway calls must happen outside any database transaction.
+        PaymentGateway.RefundResult result = paymentGateway.refund(new PaymentGateway.RefundRequest(
+                "refund:" + orderId,
+                orderId,
+                paymentId,
+                gatewayReference,
+                amountCents,
+                currency,
+                reason
+        ));
+        paymentTransactionService.recordRefundResult(orderId, result);
+    }
+
+    public record RecoveryResult(int recoveredPayments, int recoveredRefunds) {
     }
 }

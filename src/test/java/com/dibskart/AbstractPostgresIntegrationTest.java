@@ -16,6 +16,7 @@ import org.testcontainers.utility.DockerImageName;
 @TestPropertySource(properties = {
         "dibskart.outbox.scheduler-enabled=false",
         "dibskart.payment.expiry-scheduler-enabled=false",
+        "dibskart.payment.recovery-scheduler-enabled=false",
         "spring.kafka.listener.auto-startup=false",
         "spring.kafka.admin.auto-create=false"
 })

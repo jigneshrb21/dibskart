@@ -29,6 +29,8 @@ spring:
     locations: classpath:db/migration
   task:
     scheduling:
+      pool:
+        size: 4
       shutdown:
         await-termination: true
         await-termination-period: 5s
@@ -87,3 +89,7 @@ dibskart:
     expiry-scheduler-enabled: true
     expiry-poll-interval-ms: 500
     expiry-batch-size: 50
+    recovery-scheduler-enabled: true
+    recovery-poll-interval-ms: 5000
+    processing-recovery-age-ms: 30000
+    recovery-batch-size: 50

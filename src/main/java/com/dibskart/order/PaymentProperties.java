@@ -7,6 +7,10 @@ public record PaymentProperties(
         long timeoutMs,
         boolean expirySchedulerEnabled,
         long expiryPollIntervalMs,
-        int expiryBatchSize
+        int expiryBatchSize,
+        boolean recoverySchedulerEnabled,
+        long recoveryPollIntervalMs,
+        long processingRecoveryAgeMs,
+        int recoveryBatchSize
 ) {
 }
