@@ -3,17 +3,15 @@ package com.dibskart;
 import com.dibskart.order.OrderResponse;
 import com.dibskart.order.OrderStatus;
 import com.dibskart.payment.PaymentGateway;
-import com.dibskart.payment.PaymentTransactionService;
 import com.dibskart.product.ProductResponse;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
@@ -24,8 +22,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestPropertySource(properties = {
@@ -36,13 +32,16 @@ import static org.mockito.Mockito.doAnswer;
 })
 class Phase3PaymentRecoveryIntegrationTest extends AbstractPhase2IntegrationTest {
 
-    @MockitoSpyBean
-    private PaymentTransactionService paymentTransactionService;
+    @BeforeEach
+    void dropFailureTriggers() {
+        jdbcTemplate.execute("DROP TRIGGER IF EXISTS trg_fail_payments_update ON payments");
+        jdbcTemplate.execute("DROP TRIGGER IF EXISTS trg_fail_payment_refunds_update ON payment_refunds");
+        jdbcTemplate.execute("DROP FUNCTION IF EXISTS dibskart_fail_update()");
+    }
 
     @Test
     void staleProcessingPaymentRecoversAfterReachingDltWithSingleCharge() throws Exception {
         ProductResponse product = createProductAndAddStock("P3-RECOVER-CHARGE", 5);
-        AtomicBoolean failChargeSave = new AtomicBoolean(true);
         AtomicBoolean txActiveInGateway = new AtomicBoolean(true);
 
         fakePaymentGateway.setChargeBehavior(req -> {
@@ -50,12 +49,13 @@ class Phase3PaymentRecoveryIntegrationTest extends AbstractPhase2IntegrationTest
             return new PaymentGateway.ChargeResult(true, "gw-pay-rec-" + req.orderId(), null);
         });
 
-        doAnswer(invocation -> {
-            if (failChargeSave.get()) {
-                throw new TransientDataAccessResourceException("Simulated persistent DB failure before DLT");
-            }
-            return invocation.callRealMethod();
-        }).when(paymentTransactionService).recordChargeResult(any(), any());
+        installFailUpdateFunction();
+        jdbcTemplate.execute("""
+                CREATE TRIGGER trg_fail_payments_update
+                    BEFORE UPDATE ON payments
+                    FOR EACH ROW
+                    EXECUTE FUNCTION dibskart_fail_update()
+                """);
 
         try (KafkaConsumer<String, String> dltConsumer =
                      createConsumerAtEnd("p3-rec-charge-dlt-" + UUID.randomUUID(), "payments.requests.DLT")) {
@@ -88,8 +88,8 @@ class Phase3PaymentRecoveryIntegrationTest extends AbstractPhase2IntegrationTest
                     orderId
             )).isZero();
 
-            // Allow DB saves again; recovery job must pick up stale PROCESSING payment via Postgres clock.
-            failChargeSave.set(false);
+            // Drop trigger so DB saves succeed again; recovery job picks up stale PROCESSING payment via Postgres clock.
+            dropFailureTriggers();
 
             awaitCondition(Duration.ofSeconds(20), "recovery job saves charge result and confirms order", () -> {
                 Integer succeededPayments = jdbcTemplate.queryForObject(
@@ -119,6 +119,8 @@ class Phase3PaymentRecoveryIntegrationTest extends AbstractPhase2IntegrationTest
                     Integer.class,
                     product.id()
             )).isEqualTo(3);
+        } finally {
+            dropFailureTriggers();
         }
     }
 
@@ -138,19 +140,19 @@ class Phase3PaymentRecoveryIntegrationTest extends AbstractPhase2IntegrationTest
             return new PaymentGateway.ChargeResult(true, "gw-pay-late-rec-" + req.orderId(), null);
         });
 
-        AtomicBoolean failRefundSave = new AtomicBoolean(true);
         AtomicBoolean txActiveInRefundGateway = new AtomicBoolean(true);
         fakePaymentGateway.setRefundBehavior(req -> {
             txActiveInRefundGateway.set(TransactionSynchronizationManager.isActualTransactionActive());
             return new PaymentGateway.RefundResult("gw-ref-rec-" + req.orderId());
         });
 
-        doAnswer(invocation -> {
-            if (failRefundSave.get()) {
-                throw new TransientDataAccessResourceException("Simulated persistent refund DB failure before DLT");
-            }
-            return invocation.callRealMethod();
-        }).when(paymentTransactionService).recordRefundResult(any(), any());
+        installFailUpdateFunction();
+        jdbcTemplate.execute("""
+                CREATE TRIGGER trg_fail_payment_refunds_update
+                    BEFORE UPDATE ON payment_refunds
+                    FOR EACH ROW
+                    EXECUTE FUNCTION dibskart_fail_update()
+                """);
 
         try (KafkaConsumer<String, String> dltConsumer =
                      createConsumerAtEnd("p3-rec-refund-dlt-" + UUID.randomUUID(), "payments.requests.DLT")) {
@@ -200,8 +202,8 @@ class Phase3PaymentRecoveryIntegrationTest extends AbstractPhase2IntegrationTest
             assertThat(refundStatusAtDlt).isEqualTo("PROCESSING");
             assertThat(fakePaymentGateway.getRefundExecutionCount("refund:" + orderId)).isEqualTo(1);
 
-            // Allow DB saves again; recovery job must pick up stale PROCESSING refund via Postgres clock.
-            failRefundSave.set(false);
+            // Drop trigger so DB saves succeed again; recovery job picks up stale PROCESSING refund via Postgres clock.
+            dropFailureTriggers();
 
             awaitCondition(Duration.ofSeconds(20), "recovery job saves refund result", () -> {
                 Integer refundedRows = jdbcTemplate.queryForObject(
@@ -230,6 +232,19 @@ class Phase3PaymentRecoveryIntegrationTest extends AbstractPhase2IntegrationTest
                     Integer.class,
                     product.id()
             )).isEqualTo(5);
+        } finally {
+            allowChargeReturn.countDown();
+            dropFailureTriggers();
         }
+    }
+
+    private void installFailUpdateFunction() {
+        jdbcTemplate.execute("""
+                CREATE OR REPLACE FUNCTION dibskart_fail_update() RETURNS TRIGGER AS $$
+                BEGIN
+                    RAISE EXCEPTION 'Simulated persistent DB update failure before DLT';
+                END;
+                $$ LANGUAGE plpgsql
+                """);
     }
 }

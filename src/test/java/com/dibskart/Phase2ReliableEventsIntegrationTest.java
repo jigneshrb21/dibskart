@@ -23,6 +23,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.time.Duration;
@@ -48,6 +49,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@TestPropertySource(properties = {
+        "dibskart.payment.expiry-scheduler-enabled=false",
+        "dibskart.payment.recovery-scheduler-enabled=false"
+})
 class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest {
 
     @Autowired

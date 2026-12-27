@@ -22,6 +22,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -42,6 +43,9 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@TestPropertySource(properties = {
+        "dibskart.payment.recovery-scheduler-enabled=false"
+})
 class Phase3PaymentSagaIntegrationTest extends AbstractPhase2IntegrationTest {
 
     @Autowired
@@ -339,7 +343,7 @@ class Phase3PaymentSagaIntegrationTest extends AbstractPhase2IntegrationTest {
         fakePaymentGateway.setChargeBehavior(req -> {
             chargeEntered.countDown();
             try {
-                allowChargeReturn.await();
+                allowChargeReturn.await(15, java.util.concurrent.TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -354,33 +358,36 @@ class Phase3PaymentSagaIntegrationTest extends AbstractPhase2IntegrationTest {
             return invocation.callRealMethod();
         }).when(paymentTransactionService).recordRefundResult(any(), any());
 
-        ResponseEntity<OrderResponse> createdRes = placeOrder(product.id(), 2, "p3-crash-refund-key");
-        assertThat(createdRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        UUID orderId = createdRes.getBody().id();
+        UUID orderId;
+        try {
+            ResponseEntity<OrderResponse> createdRes = placeOrder(product.id(), 2, "p3-crash-refund-key");
+            assertThat(createdRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            orderId = createdRes.getBody().id();
 
-        assertThat(chargeEntered.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(chargeEntered.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
 
-        // Advance deadline into the past using PostgreSQL clock so OrderExpiryScheduler expires it.
-        jdbcTemplate.update(
-                "UPDATE orders SET payment_deadline_at = NOW() - INTERVAL '5 seconds' WHERE id = ?",
-                orderId
-        );
-
-        awaitCondition(Duration.ofSeconds(10), "order expired before late charge completes", () -> {
-            String status = jdbcTemplate.queryForObject(
-                    "SELECT status FROM orders WHERE id = ?",
-                    String.class,
+            // Advance deadline into the past using PostgreSQL clock so OrderExpiryScheduler expires it.
+            jdbcTemplate.update(
+                    "UPDATE orders SET payment_deadline_at = NOW() - INTERVAL '5 seconds' WHERE id = ?",
                     orderId
             );
-            Integer stock = jdbcTemplate.queryForObject(
-                    "SELECT available_quantity FROM inventory WHERE product_id = ?",
-                    Integer.class,
-                    product.id()
-            );
-            return "EXPIRED".equals(status) && stock != null && stock == 5;
-        });
 
-        allowChargeReturn.countDown();
+            awaitCondition(Duration.ofSeconds(10), "order expired before late charge completes", () -> {
+                String status = jdbcTemplate.queryForObject(
+                        "SELECT status FROM orders WHERE id = ?",
+                        String.class,
+                        orderId
+                );
+                Integer stock = jdbcTemplate.queryForObject(
+                        "SELECT available_quantity FROM inventory WHERE product_id = ?",
+                        Integer.class,
+                        product.id()
+                );
+                return "EXPIRED".equals(status) && stock != null && stock == 5;
+            });
+        } finally {
+            allowChargeReturn.countDown();
+        }
 
         awaitCondition(Duration.ofSeconds(15), "refund recovered and saved after crash", () -> {
             Integer refundRows = jdbcTemplate.queryForObject(

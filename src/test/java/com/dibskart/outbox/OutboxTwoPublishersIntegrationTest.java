@@ -31,7 +31,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestPropertySource(properties = {
         "dibskart.outbox.scheduler-enabled=false",
-        "dibskart.outbox.batch-size=5"
+        "dibskart.outbox.batch-size=5",
+        "dibskart.payment.expiry-scheduler-enabled=false",
+        "dibskart.payment.recovery-scheduler-enabled=false"
 })
 class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
 

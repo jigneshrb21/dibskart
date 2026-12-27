@@ -18,7 +18,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestPropertySource(properties = {
         "dibskart.payment.timeout-ms=800",
-        "dibskart.payment.expiry-scheduler-enabled=false"
+        "dibskart.payment.expiry-scheduler-enabled=false",
+        "dibskart.payment.recovery-scheduler-enabled=false"
 })
 class Phase3LateSuccessBeforeSchedulerIntegrationTest extends AbstractPhase2IntegrationTest {
 
