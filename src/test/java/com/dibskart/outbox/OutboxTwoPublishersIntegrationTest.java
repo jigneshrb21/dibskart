@@ -170,6 +170,14 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
         assertThat(eventIdsA).hasSize(5);
         assertThat(eventIdsB).hasSize(5);
         assertThat(eventIdsA).doesNotContainAnyElementsOf(eventIdsB);
+
+        // Outbox scheduler is disabled in this test class; release the claimed rows so no PENDING outbox rows remain.
+        for (OutboxEventEntity claimed : claimedByA) {
+            assertThat(leaseService.markPublished(claimed.getId(), "instance-a")).isEqualTo(1);
+        }
+        for (OutboxEventEntity claimed : claimedByB) {
+            assertThat(leaseService.markPublished(claimed.getId(), "instance-b")).isEqualTo(1);
+        }
     }
 
     private int drainAsPublisher(OutboxPublisher publisher, CountDownLatch startLatch, int totalOrders) throws Exception {

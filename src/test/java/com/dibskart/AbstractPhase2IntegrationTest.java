@@ -9,19 +9,30 @@ import com.dibskart.inventory.AddStockRequest;
 import com.dibskart.inventory.StockResponse;
 import com.dibskart.order.OrderResponse;
 import com.dibskart.order.PlaceOrderRequest;
+import com.dibskart.outbox.KafkaTopicProperties;
 import com.dibskart.payment.FakePaymentGateway;
 import com.dibskart.product.CreateProductRequest;
 import com.dibskart.product.ProductResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.ListOffsetsResult;
+import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.RetriableException;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -40,13 +51,19 @@ import org.testcontainers.utility.DockerImageName;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 public abstract class AbstractPhase2IntegrationTest {
 
@@ -107,7 +124,125 @@ public abstract class AbstractPhase2IntegrationTest {
     @Autowired
     protected AdminBootstrapService adminBootstrapService;
 
+    @Autowired
+    private KafkaTopicProperties topicProperties;
+
+    @Value("${spring.kafka.consumer.group-id}")
+    private String orderActivityGroupId;
+
     private volatile String cachedDefaultCustomerToken;
+
+    @AfterAll
+    void awaitOutboxAndConsumersDrainedBeforeClosing() throws Exception {
+        Map<String, String> groupToTopic = Map.of(
+                orderActivityGroupId, topicProperties.topics().orderEvents(),
+                topicProperties.consumer().paymentGroupId(), topicProperties.topics().paymentRequests(),
+                topicProperties.consumer().orderSagaGroupId(), topicProperties.topics().paymentResults()
+        );
+
+        try (AdminClient admin = AdminClient.create(Map.of(
+                AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers()
+        ))) {
+            List<String> topics = List.copyOf(groupToTopic.values());
+            Map<String, TopicDescription> descriptions = admin.describeTopics(topics)
+                    .allTopicNames()
+                    .get(10, TimeUnit.SECONDS);
+
+            Map<String, List<TopicPartition>> groupPartitions = new LinkedHashMap<>();
+            List<TopicPartition> allPartitions = new ArrayList<>();
+            for (Map.Entry<String, String> entry : groupToTopic.entrySet()) {
+                TopicDescription description = descriptions.get(entry.getValue());
+                assertThat(description)
+                        .withFailMessage("Missing Kafka topic description for %s", entry.getValue())
+                        .isNotNull();
+                List<TopicPartition> partitions = description.partitions().stream()
+                        .map(info -> new TopicPartition(entry.getValue(), info.partition()))
+                        .toList();
+                groupPartitions.put(entry.getKey(), partitions);
+                allPartitions.addAll(partitions);
+            }
+
+            awaitCondition(
+                    Duration.ofSeconds(30),
+                    "no pending outbox rows and zero lag for all app consumer groups",
+                    () -> isOutboxAndKafkaDrained(admin, groupPartitions, allPartitions)
+            );
+        }
+    }
+
+    private boolean isOutboxAndKafkaDrained(
+            AdminClient admin,
+            Map<String, List<TopicPartition>> groupPartitions,
+            List<TopicPartition> allPartitions
+    ) {
+        try {
+            if (hasPendingOutboxRows()) {
+                return false;
+            }
+            Map<TopicPartition, Long> endOffsets = fetchLatestOffsets(admin, allPartitions);
+            if (!allGroupsAtZeroLag(admin, groupPartitions, endOffsets)) {
+                return false;
+            }
+            if (hasPendingOutboxRows()) {
+                return false;
+            }
+            Map<TopicPartition, Long> confirmedEndOffsets = fetchLatestOffsets(admin, allPartitions);
+            return endOffsets.equals(confirmedEndOffsets)
+                    && allGroupsAtZeroLag(admin, groupPartitions, confirmedEndOffsets);
+        } catch (ExecutionException ex) {
+            if (ex.getCause() instanceof RetriableException) {
+                return false;
+            }
+            throw new AssertionError("Failed while checking Kafka consumer lag", ex);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while checking Kafka consumer lag", ex);
+        } catch (Exception ex) {
+            throw new AssertionError("Failed while checking Kafka consumer lag and outbox state", ex);
+        }
+    }
+
+    private boolean hasPendingOutboxRows() {
+        Integer pending = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE status = 'PENDING'",
+                Integer.class
+        );
+        return pending == null || pending > 0;
+    }
+
+    private Map<TopicPartition, Long> fetchLatestOffsets(AdminClient admin, List<TopicPartition> partitions)
+            throws Exception {
+        Map<TopicPartition, OffsetSpec> offsetRequest = partitions.stream()
+                .collect(Collectors.toMap(tp -> tp, tp -> OffsetSpec.latest()));
+        Map<TopicPartition, ListOffsetsResult.ListOffsetsResultInfo> latestOffsets =
+                admin.listOffsets(offsetRequest).all().get(10, TimeUnit.SECONDS);
+        Map<TopicPartition, Long> result = new HashMap<>();
+        for (TopicPartition partition : partitions) {
+            result.put(partition, latestOffsets.get(partition).offset());
+        }
+        return result;
+    }
+
+    private boolean allGroupsAtZeroLag(
+            AdminClient admin,
+            Map<String, List<TopicPartition>> groupPartitions,
+            Map<TopicPartition, Long> endOffsets
+    ) throws Exception {
+        for (Map.Entry<String, List<TopicPartition>> entry : groupPartitions.entrySet()) {
+            Map<TopicPartition, OffsetAndMetadata> committed = admin.listConsumerGroupOffsets(entry.getKey())
+                    .partitionsToOffsetAndMetadata()
+                    .get(10, TimeUnit.SECONDS);
+            for (TopicPartition partition : entry.getValue()) {
+                long endOffset = endOffsets.getOrDefault(partition, 0L);
+                OffsetAndMetadata metadata = committed.get(partition);
+                long committedOffset = metadata != null ? metadata.offset() : 0L;
+                if (committedOffset < endOffset) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 
     @BeforeEach
     void cleanDatabase() {
