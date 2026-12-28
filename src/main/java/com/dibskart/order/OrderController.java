@@ -1,6 +1,7 @@
 package com.dibskart.order;
 
 import com.dibskart.auth.InvalidCredentialsException;
+import com.dibskart.ratelimit.RateLimiterService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -22,9 +23,11 @@ import java.util.UUID;
 class OrderController {
 
     private final OrderService orderService;
+    private final RateLimiterService rateLimiterService;
 
-    OrderController(OrderService orderService) {
+    OrderController(OrderService orderService, RateLimiterService rateLimiterService) {
         this.orderService = orderService;
+        this.rateLimiterService = rateLimiterService;
     }
 
     @PostMapping
@@ -34,6 +37,7 @@ class OrderController {
             @Valid @RequestBody PlaceOrderRequest request
     ) {
         UUID userId = requireUserId(jwt);
+        rateLimiterService.checkCheckout(userId);
         OrderPlacementResult result = orderService.placeOrder(userId, idempotencyKey, request);
         HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
         return ResponseEntity.status(status).body(result.order());

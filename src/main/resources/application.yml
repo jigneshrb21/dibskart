@@ -56,6 +56,12 @@ spring:
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
     listener:
       ack-mode: record
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 300ms
+      connect-timeout: 300ms
 
 dibskart:
   kafka:
@@ -101,3 +107,23 @@ dibskart:
     bootstrap-admin:
       email: ${BOOTSTRAP_ADMIN_EMAIL:}
       password: ${BOOTSTRAP_ADMIN_PASSWORD:}
+  cache:
+    catalog:
+      enabled: true
+      ttl-seconds: 10
+      max-cached-list-page: 9
+  rate-limit:
+    enabled: true
+    trust-forwarded-for: false
+    register:
+      max-requests: 5
+      window-seconds: 60
+    login-ip:
+      max-requests: 10
+      window-seconds: 60
+    login-email:
+      max-requests: 5
+      window-seconds: 60
+    checkout:
+      max-requests: 10
+      window-seconds: 60

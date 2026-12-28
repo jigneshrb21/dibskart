@@ -1,7 +1,9 @@
 package com.dibskart.inventory;
 
+import com.dibskart.common.event.CatalogChangedEvent;
 import com.dibskart.product.ProductLookupService;
 import com.dibskart.product.ProductNotFoundException;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,10 +20,16 @@ public class InventoryService {
 
     private final InventoryRepository inventoryRepository;
     private final ProductLookupService productLookupService;
+    private final ApplicationEventPublisher eventPublisher;
 
-    InventoryService(InventoryRepository inventoryRepository, ProductLookupService productLookupService) {
+    InventoryService(
+            InventoryRepository inventoryRepository,
+            ProductLookupService productLookupService,
+            ApplicationEventPublisher eventPublisher
+    ) {
         this.inventoryRepository = inventoryRepository;
         this.productLookupService = productLookupService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -40,6 +48,8 @@ public class InventoryService {
 
         InventoryEntity updated = inventoryRepository.findById(productId)
                 .orElseThrow(() -> new IllegalStateException("Inventory row missing immediately after upsert"));
+
+        eventPublisher.publishEvent(new CatalogChangedEvent(productId));
 
         return new StockResponse(
                 updated.getProductId(),

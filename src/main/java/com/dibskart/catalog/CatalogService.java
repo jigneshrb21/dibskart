@@ -1,16 +1,12 @@
 package com.dibskart.catalog;
 
-import com.dibskart.inventory.InventoryService;
-import com.dibskart.product.ProductService;
-import com.dibskart.product.ProductSnapshot;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.UUID;
 
 @Service
@@ -28,15 +24,14 @@ public class CatalogService {
             "name", "name"
     );
 
-    private final ProductService productService;
-    private final InventoryService inventoryService;
+    private final CatalogDbReader dbReader;
+    private final CatalogCacheService cacheService;
 
-    CatalogService(ProductService productService, InventoryService inventoryService) {
-        this.productService = productService;
-        this.inventoryService = inventoryService;
+    CatalogService(CatalogDbReader dbReader, CatalogCacheService cacheService) {
+        this.dbReader = dbReader;
+        this.cacheService = cacheService;
     }
 
-    @Transactional(readOnly = true)
     public ProductPageResponse browseProducts(
             String q,
             Long minPrice,
@@ -68,40 +63,58 @@ public class CatalogService {
         }
 
         String nameLikePattern = normalizeAndEscapeSearch(q);
-        Sort sort = parseSort(rawSort);
+        ParsedSort parsedSort = parseSort(rawSort);
 
-        ProductService.ProductSearchPage searchPage = productService.searchProducts(
+        boolean cacheable = cacheService.isListCacheable(nameLikePattern, minPrice, maxPrice, page);
+        OptionalLong version = cacheable ? cacheService.readListVersion() : OptionalLong.empty();
+        if (version.isPresent()) {
+            Optional<ProductPageResponse> cached = cacheService.getListPage(
+                    version.getAsLong(),
+                    page,
+                    size,
+                    parsedSort.field(),
+                    parsedSort.direction()
+            );
+            if (cached.isPresent()) {
+                return cached.get();
+            }
+        }
+
+        ProductPageResponse response = dbReader.browseProducts(
                 nameLikePattern,
                 minPrice,
                 maxPrice,
                 page,
                 size,
-                sort
+                parsedSort.sort()
         );
-
-        List<UUID> productIds = searchPage.items().stream().map(ProductSnapshot::id).toList();
-        Set<UUID> inStockIds = inventoryService.findInStockProductIds(productIds);
-
-        List<CatalogProductResponse> items = searchPage.items().stream()
-                .map(product -> toResponse(product, inStockIds.contains(product.id())))
-                .toList();
-
-        return new ProductPageResponse(
-                items,
-                searchPage.page(),
-                searchPage.size(),
-                searchPage.totalElements(),
-                searchPage.totalPages(),
-                searchPage.hasNext(),
-                searchPage.hasPrevious()
-        );
+        if (version.isPresent()) {
+            cacheService.putListPage(
+                    version.getAsLong(),
+                    page,
+                    size,
+                    parsedSort.field(),
+                    parsedSort.direction(),
+                    response
+            );
+        }
+        return response;
     }
 
-    @Transactional(readOnly = true)
     public CatalogProductResponse getProduct(UUID productId) {
-        ProductSnapshot product = productService.getRequiredProduct(productId);
-        boolean inStock = inventoryService.isInStock(productId);
-        return toResponse(product, inStock);
+        OptionalLong version = cacheService.readDetailVersion(productId);
+        if (version.isPresent()) {
+            Optional<CatalogProductResponse> cached = cacheService.getDetail(version.getAsLong(), productId);
+            if (cached.isPresent()) {
+                return cached.get();
+            }
+        }
+
+        CatalogProductResponse response = dbReader.getProduct(productId);
+        if (version.isPresent()) {
+            cacheService.putDetail(version.getAsLong(), productId, response);
+        }
+        return response;
     }
 
     private String normalizeAndEscapeSearch(String q) {
@@ -128,9 +141,10 @@ public class CatalogService {
         return "%" + escaped + "%";
     }
 
-    private Sort parseSort(String rawSort) {
+    private ParsedSort parseSort(String rawSort) {
         if (rawSort == null || rawSort.isBlank()) {
-            return Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.ASC, "id"));
+            Sort sort = Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.ASC, "id"));
+            return new ParsedSort("createdAt", "desc", sort);
         }
         String[] parts = rawSort.split(",", -1);
         if (parts.length > 2) {
@@ -143,31 +157,24 @@ public class CatalogService {
         }
 
         Sort.Direction direction = Sort.Direction.ASC;
+        String normalizedDir = "asc";
         if (parts.length == 2) {
             String rawDir = parts[1].trim().toLowerCase(Locale.ROOT);
             if ("asc".equals(rawDir)) {
                 direction = Sort.Direction.ASC;
+                normalizedDir = "asc";
             } else if ("desc".equals(rawDir)) {
                 direction = Sort.Direction.DESC;
+                normalizedDir = "desc";
             } else {
                 throw new InvalidCatalogQueryException("Unsupported sort direction: " + parts[1].trim());
             }
         }
 
-        return Sort.by(direction, mappedField).and(Sort.by(Sort.Direction.ASC, "id"));
+        Sort sort = Sort.by(direction, mappedField).and(Sort.by(Sort.Direction.ASC, "id"));
+        return new ParsedSort(mappedField, normalizedDir, sort);
     }
 
-    private CatalogProductResponse toResponse(ProductSnapshot product, boolean inStock) {
-        return new CatalogProductResponse(
-                product.id(),
-                product.sku(),
-                product.name(),
-                product.description(),
-                product.priceCents(),
-                product.currency(),
-                inStock,
-                product.createdAt(),
-                product.updatedAt()
-        );
+    private record ParsedSort(String field, String direction, Sort sort) {
     }
 }

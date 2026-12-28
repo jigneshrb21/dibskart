@@ -3,6 +3,7 @@ package com.dibskart.cart;
 import com.dibskart.auth.InvalidCredentialsException;
 import com.dibskart.order.OrderPlacementResult;
 import com.dibskart.order.OrderResponse;
+import com.dibskart.ratelimit.RateLimiterService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -25,9 +26,11 @@ import java.util.UUID;
 class CartController {
 
     private final CartService cartService;
+    private final RateLimiterService rateLimiterService;
 
-    CartController(CartService cartService) {
+    CartController(CartService cartService, RateLimiterService rateLimiterService) {
         this.cartService = cartService;
+        this.rateLimiterService = rateLimiterService;
     }
 
     @GetMapping
@@ -63,7 +66,9 @@ class CartController {
             @AuthenticationPrincipal Jwt jwt,
             @RequestHeader("Idempotency-Key") String idempotencyKey
     ) {
-        OrderPlacementResult result = cartService.checkout(requireUserId(jwt), idempotencyKey);
+        UUID userId = requireUserId(jwt);
+        rateLimiterService.checkCheckout(userId);
+        OrderPlacementResult result = cartService.checkout(userId, idempotencyKey);
         HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
         return ResponseEntity.status(status).body(result.order());
     }

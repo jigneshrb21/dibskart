@@ -1,7 +1,9 @@
 package com.dibskart.product;
 
 import com.dibskart.common.error.ConstraintViolations;
+import com.dibskart.common.event.CatalogChangedEvent;
 import jakarta.persistence.criteria.Predicate;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -21,9 +23,11 @@ public class ProductService implements ProductLookupService {
     private static final String SKU_UNIQUE_CONSTRAINT_NAME = "products_sku_key";
 
     private final ProductRepository productRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
-    ProductService(ProductRepository productRepository) {
+    ProductService(ProductRepository productRepository, ApplicationEventPublisher eventPublisher) {
         this.productRepository = productRepository;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -44,6 +48,7 @@ public class ProductService implements ProductLookupService {
 
         try {
             ProductEntity saved = productRepository.saveAndFlush(entity);
+            eventPublisher.publishEvent(new CatalogChangedEvent(saved.getId()));
             return toResponse(saved);
         } catch (DataIntegrityViolationException ex) {
             if (ConstraintViolations.hasConstraint(ex, SKU_UNIQUE_CONSTRAINT_NAME)) {

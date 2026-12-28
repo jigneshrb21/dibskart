@@ -1,6 +1,6 @@
-# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4, Phase 5A, Phase 5B & Phase 5C)
+# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4, Phase 5A, Phase 5B, Phase 5C & Phase 6A)
 
-Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular monolith backed by PostgreSQL, Flyway, and Apache Kafka (KRaft).
+Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular monolith backed by PostgreSQL, Flyway, Apache Kafka (KRaft), and Redis.
 
 ## Architecture
 
@@ -8,14 +8,15 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
   - `com.dibskart.auth` — User registration (`CUSTOMER` only), BCrypt password hashing, short-lived HS256 JWT issuance, Spring Security OAuth2 Resource Server JWT validation (`signature`, `iss`, required `exp`), stateless `ApiError` responses for `401`/`403`, and startup `ADMIN` seeding from environment variables.
   - `com.dibskart.product` — Product creation (`ADMIN` only), paginated/filtered product queries (with literal `%`/`_` escaping), and `ProductLookupService`.
   - `com.dibskart.inventory` — Stock addition (`ADMIN` only), atomic conditional PostgreSQL stock deduction, compensating stock release, and batch `inStock` lookup (`InventoryService`).
-  - `com.dibskart.catalog` — Public product browsing and search (`GET /api/v1/products`, `GET /api/v1/products/{id}`) composing `product` and `inventory` without circular dependencies and returning stable DTOs with `inStock` booleans.
+  - `com.dibskart.catalog` — Public product browsing and search (`GET /api/v1/products`, `GET /api/v1/products/{id}`) composing `product` and `inventory` without circular dependencies, with short-TTL (`10s`) versioned Redis caching for un-filtered browse pages (`0..9`) and existing product details, post-commit cache invalidation (`AFTER_COMMIT`) when admins create products or add stock, and fail-open fallback to PostgreSQL when Redis is unavailable. Orders and checkout never read from this cache.
+  - `com.dibskart.ratelimit` — Atomic Redis Lua fixed-window rate limiting returning `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED` `ApiError`) with `Retry-After` (longest wait among full buckets): per client IP on registration (`5/60s`), per client IP (`10/60s`) and normalized email (`5/60s`) on login, and per authenticated user on `POST /api/v1/orders` and `POST /api/v1/cart/checkout` (`10/60s`). `X-Forwarded-For` is ignored unless `dibskart.rate-limit.trust-forwarded-for=true`. If Redis is unavailable, requests fail open cleanly with a warning log and short `300ms` timeouts.
   - `com.dibskart.cart` — Per-user shopping cart (`carts`, `cart_items`, no stock reservation, live server pricing at view/checkout, row-level `FOR UPDATE` locking on all mutations and checkout, and atomic cart clearing on checkout).
   - `com.dibskart.flashsale` — Time-windowed flash sales (`flash_sales`, `flash_sale_user_purchases`) judged by PostgreSQL `NOW()`, PostgreSQL `btree_gist` non-overlapping window constraint per product, cap on normal inventory (rejects with `409 FLASH_SALE_SOLD_OUT` when exhausted rather than falling back to regular price), and per-user quantity limits enforced on both first insert and subsequent updates.
   - `com.dibskart.order` — Authenticated multi-item order placement (`orders`, `order_items`) scoped to the JWT subject (`user_id`), paginated newest-first order history (`GET /api/v1/orders`, no N+1 queries), global lock ordering (`carts -> orders -> flash_sales -> flash_sale_user_purchases -> inventory`), per-user idempotency (`uk_orders_user_id_idempotency_key`), owner-scoped order lookup (`404` for other users' orders), `OrderPaymentEligibilityService` for the payment module, `OrderSagaService` releasing inventory, sale quantity, and user allowance at most once, and `OrderExpiryScheduler`.
   - `com.dibskart.payment` — Simulated payment processor consuming `payments.requests` (`PaymentRequested`, `PaymentRefundRequested`), verifying via `OrderPaymentEligibilityService` before starting a new charge (never charging if the order is no longer `PENDING_PAYMENT` or past its deadline, while still retrying already-`PROCESSING` payments with the same key), calling `PaymentGateway` (`FakePaymentGateway`) outside any database transaction, saving `payments` / `payment_refunds`, publishing `PaymentSucceeded` / `PaymentFailed` via the outbox, and running `PaymentRecoveryScheduler` to recover stale `PROCESSING` payments and refunds.
   - `com.dibskart.outbox` — Transactional outbox (`outbox_events`), multi-instance safe lease claiming (`FOR UPDATE SKIP LOCKED` + `locked_by` ownership fencing), and event-type topic routing (`payments.requests`, `payments.results`, and `orders.events` exclusively for `OrderConfirmed`).
   - `com.dibskart.activity` — Kafka consumer recording idempotent order activity (`order_activity` and `order_activity_items` with `ON CONFLICT DO NOTHING`), routing malformed/invalid messages straight to the matching `.DLT` topic and retrying transient/database errors with exponential backoff.
-  - `com.dibskart.common` — Consistent `ApiError` JSON responses via `@RestControllerAdvice` and shared event contracts.
+  - `com.dibskart.common` — Consistent `ApiError` JSON responses via `@RestControllerAdvice`, shared event contracts, and fail-fast Lettuce Redis client configuration.
 - **Concurrency & Saga Guarantees**:
   - Order creation (`PENDING_PAYMENT` with PostgreSQL `NOW()` deadline), inventory deduction, and `PaymentRequested` outbox enqueueing execute in a single database transaction.
   - `PaymentGateway` calls never run inside a database transaction; redelivered events finding `PROCESSING` call the gateway again with the same idempotency key (`orderId`), returning the original outcome without charging or refunding twice.
@@ -25,8 +26,8 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
 
 ## APIs
 
-- `POST /api/v1/auth/register` — Public customer registration (`email`, `password` 8 chars..72 UTF-8 bytes). Always creates `CUSTOMER`.
-- `POST /api/v1/auth/login` — Public login (`email`, `password`). Returns a short-lived Bearer JWT.
+- `POST /api/v1/auth/register` — Public customer registration (`email`, `password` 8 chars..72 UTF-8 bytes). Always creates `CUSTOMER`. Rate-limited per client IP (`5` requests / `60s` by default).
+- `POST /api/v1/auth/login` — Public login (`email`, `password`). Returns a short-lived Bearer JWT. Rate-limited per client IP (`10` / `60s`) and per email (`5` / `60s`). Note: repeated login attempts for one email can block that email's owner for up to `60s`; limits are configurable via `dibskart.rate-limit.*` and must be raised or turned off for load tests.
 - `GET /api/v1/products` — Public paginated product search and browsing (`q`, `minPrice`, `maxPrice`, `page`, `size` default `20` / max `100`, `sort` in `{createdAt, updatedAt, priceCents, name}` with `id` tie-breaker). Maximum deep-paging offset is `page * size <= 10,000` (returns `400` beyond it). Exposes `inStock` boolean without exact stock counts.
 - `GET /api/v1/products/{id}` — Public single-product lookup with `inStock` boolean (`404` if unknown).
 - `POST /api/v1/products` — Create a product (`ADMIN` role required).
@@ -53,7 +54,8 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
    - `JWT_EXPIRATION_SECONDS` — Access token lifetime in seconds (e.g. `900`).
    - `BOOTSTRAP_ADMIN_EMAIL` — Email for the initial `ADMIN` account.
    - `BOOTSTRAP_ADMIN_PASSWORD` — Password for the initial `ADMIN` account (8 chars..72 UTF-8 bytes).
-2. Start PostgreSQL (`postgres:16.6-alpine`) and Kafka KRaft (`apache/kafka:3.8.1`):
+   - `REDIS_HOST` / `REDIS_PORT` — Redis host and port (default `localhost:6379`).
+2. Start PostgreSQL (`postgres:16.6-alpine`), Kafka KRaft (`apache/kafka:3.8.1`), and Redis (`redis:7.4-alpine`):
    ```bash
    docker compose --env-file .env up -d
    ```
@@ -122,7 +124,7 @@ curl -s "http://localhost:8080/api/v1/flash-sales?page=0&size=20"
 
 ## Tests
 
-Run all unit and Testcontainers (`postgres:16.6-alpine` + `apache/kafka:3.8.1`) integration tests:
+Run all unit and Testcontainers (`postgres:16.6-alpine`, `apache/kafka:3.8.1`, `redis:7.4-alpine`) integration tests:
 
 ```bash
 mvn test

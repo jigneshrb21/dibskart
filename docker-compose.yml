@@ -43,6 +43,18 @@ services:
       timeout: 10s
       retries: 10
 
+  redis:
+    image: redis:7.4-alpine
+    container_name: dibskart-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   dibskart_pgdata:
   dibskart_kafka_data:

@@ -11,6 +11,7 @@ on:
       - phase-5b-cart
       - phase-5c-flash-sales
       - fix-flaky-load-tests
+      - phase-6a-redis
   pull_request:
     branches:
       - main
