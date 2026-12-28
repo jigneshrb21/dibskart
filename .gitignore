@@ -27,6 +27,13 @@ dependency-reduced-pom.xml
 logs/
 *.log
 
+# Load test generated outputs, secrets, and PID files
+load-tests/results/
+load-tests/.env
+load-tests/.env.*
+load-tests/seed-data.json
+load-tests/*.pid
+
 # OS files
 .DS_Store
 Thumbs.db

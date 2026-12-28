@@ -1,0 +1,107 @@
+services:
+  postgres:
+    image: postgres:16.6-alpine
+    container_name: dibskart-load-postgres
+    environment:
+      POSTGRES_DB: ${LOAD_POSTGRES_DB:-dibskart_load}
+      POSTGRES_USER: ${LOAD_POSTGRES_USER:-dibskart_load_user}
+      POSTGRES_PASSWORD: ${LOAD_POSTGRES_PASSWORD:?LOAD_POSTGRES_PASSWORD is required}
+    ports:
+      - "127.0.0.1:${LOAD_POSTGRES_PORT:-15432}:5432"
+    volumes:
+      - dibskart_load_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LOAD_POSTGRES_USER:-dibskart_load_user} -d ${LOAD_POSTGRES_DB:-dibskart_load}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  kafka:
+    image: apache/kafka:3.8.1
+    container_name: dibskart-load-kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,INTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:${LOAD_KAFKA_PORT:-19092},INTERNAL://127.0.0.1:29092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    ports:
+      - "127.0.0.1:${LOAD_KAFKA_PORT:-19092}:9092"
+    volumes:
+      - dibskart_load_kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:29092 --list || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: dibskart-load-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${LOAD_REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: dibskart-load-prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${LOAD_PROMETHEUS_PORT:-19090}:9090"
+    volumes:
+      - ./prometheus/prometheus.load.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - dibskart_load_promdata:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    container_name: dibskart-load-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${LOAD_GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${LOAD_GRAFANA_ADMIN_PASSWORD:?LOAD_GRAFANA_ADMIN_PASSWORD is required}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "127.0.0.1:${LOAD_GRAFANA_PORT:-13000}:3000"
+    volumes:
+      - ../observability/grafana/provisioning/datasources/prometheus.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ../observability/grafana/provisioning/dashboards/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ../observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - dibskart_load_grafanadata:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  dibskart_load_pgdata:
+  dibskart_load_kafka_data:
+  dibskart_load_promdata:
+  dibskart_load_grafanadata:
