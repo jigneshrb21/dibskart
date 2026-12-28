@@ -1,6 +1,7 @@
 package com.dibskart.outbox;
 
 import com.dibskart.common.event.OrderConfirmedEvent;
+import com.dibskart.common.event.OrderNotificationEvent;
 import com.dibskart.common.event.PaymentFailedEvent;
 import com.dibskart.common.event.PaymentRefundRequestedEvent;
 import com.dibskart.common.event.PaymentRequestedEvent;
@@ -98,6 +99,26 @@ public class OutboxService {
                 PaymentRefundRequestedEvent.AGGREGATE_TYPE,
                 payload.orderId(),
                 PaymentRefundRequestedEvent.EVENT_TYPE,
+                event
+        );
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID enqueueOrderNotification(OrderNotificationEvent.Payload payload) {
+        UUID eventId = UUID.randomUUID();
+        OrderNotificationEvent event = new OrderNotificationEvent(
+                eventId,
+                OrderNotificationEvent.EVENT_TYPE,
+                OrderNotificationEvent.AGGREGATE_TYPE,
+                payload.orderId(),
+                nowMicros(),
+                payload
+        );
+        return enqueue(
+                eventId,
+                OrderNotificationEvent.AGGREGATE_TYPE,
+                payload.orderId(),
+                OrderNotificationEvent.EVENT_TYPE,
                 event
         );
     }

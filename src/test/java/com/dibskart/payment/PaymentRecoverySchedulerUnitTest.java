@@ -18,12 +18,15 @@ class PaymentRecoverySchedulerUnitTest {
                     "payments.requests.DLT",
                     "payments.results",
                     "payments.results.DLT",
+                    "notifications",
+                    "notifications.DLT",
                     3,
                     1
             ),
             new KafkaTopicProperties.Consumer(
                     "dibskart-payment-processor",
                     "dibskart-order-saga",
+                    "dibskart-notifications",
                     new KafkaTopicProperties.Consumer.Retry(1000, 2.0, 10000, 4)
             )
     );

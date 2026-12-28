@@ -118,15 +118,27 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
             KAFKA.getDockerClient().unpauseContainerCmd(containerId).exec();
             paused = false;
 
-            awaitCondition(Duration.ofSeconds(25), "all 6 outbox events published after Kafka unpauses", () -> {
+            awaitCondition(Duration.ofSeconds(25), "all 8 outbox events published after Kafka unpauses", () -> {
                 Integer published = jdbcTemplate.queryForObject(
                         "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id IN (?, ?) AND status = 'PUBLISHED' AND published_at IS NOT NULL",
                         Integer.class,
                         orderId1,
                         orderId2
                 );
-                return published != null && published == 6;
+                return published != null && published == 8;
             });
+
+            for (String eventType : List.of(
+                    "PaymentRequested", "PaymentSucceeded", "OrderConfirmed", "OrderNotificationRequested"
+            )) {
+                assertThat(jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id IN (?, ?) AND event_type = ?",
+                        Integer.class,
+                        orderId1,
+                        orderId2,
+                        eventType
+                )).isEqualTo(2);
+            }
 
             awaitCondition(Duration.ofSeconds(15), "order activity recorded after Kafka unpauses", () -> {
                 Integer recorded = jdbcTemplate.queryForObject(
@@ -264,15 +276,15 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
             return count != null && count == 1;
         });
 
-        awaitCondition(Duration.ofSeconds(10), "all 3 saga outbox events published", () -> {
+        awaitCondition(Duration.ofSeconds(10), "all 4 saga outbox events published", () -> {
             Integer published = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM outbox_events WHERE status = 'PUBLISHED'",
                     Integer.class
             );
-            return published != null && published == 3;
+            return published != null && published == 4;
         });
 
-        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM outbox_events", Integer.class)).isEqualTo(3);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM outbox_events", Integer.class)).isEqualTo(4);
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM outbox_events WHERE event_type = 'PaymentRequested'", Integer.class
         )).isEqualTo(1);
@@ -281,6 +293,9 @@ class Phase2ReliableEventsIntegrationTest extends AbstractPhase2IntegrationTest 
         )).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM outbox_events WHERE event_type = 'OrderConfirmed'", Integer.class
+        )).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE event_type = 'OrderNotificationRequested'", Integer.class
         )).isEqualTo(1);
     }
 

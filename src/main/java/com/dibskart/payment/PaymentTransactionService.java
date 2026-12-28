@@ -1,5 +1,6 @@
 package com.dibskart.payment;
 
+import com.dibskart.common.event.OrderNotificationEvent;
 import com.dibskart.common.event.PaymentFailedEvent;
 import com.dibskart.common.event.PaymentSucceededEvent;
 import com.dibskart.order.OrderPaymentEligibilityService;
@@ -155,6 +156,17 @@ public class PaymentTransactionService {
         Optional<PaymentRefundEntity> updated = paymentRefundRepository.markRefunded(orderId, result.refundReference());
         if (updated.isPresent()) {
             paymentRepository.markRefunded(orderId, result.refundReference());
+            PaymentRefundEntity refund = updated.get();
+            orderPaymentEligibilityService.findOrderUserId(orderId).ifPresent(userId ->
+                    outboxService.enqueueOrderNotification(new OrderNotificationEvent.Payload(
+                            orderId,
+                            userId,
+                            "REFUND_COMPLETED",
+                            refund.getAmountCents(),
+                            refund.getCurrency(),
+                            refund.getReason()
+                    ))
+            );
         }
     }
 

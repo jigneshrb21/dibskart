@@ -2,6 +2,7 @@ package com.dibskart.order;
 
 import com.dibskart.activity.NonRetryableMessageException;
 import com.dibskart.common.event.OrderConfirmedEvent;
+import com.dibskart.common.event.OrderNotificationEvent;
 import com.dibskart.common.event.PaymentFailedEvent;
 import com.dibskart.common.event.PaymentRefundRequestedEvent;
 import com.dibskart.common.event.PaymentSucceededEvent;
@@ -98,6 +99,14 @@ public class OrderSagaService {
                     order.getStatus().name(),
                     eventItems
             ));
+            enqueueOrderNotificationIfOwned(
+                    order.getId(),
+                    order.getUserId(),
+                    "ORDER_CONFIRMED",
+                    order.getTotalPriceCents(),
+                    order.getCurrency(),
+                    null
+            );
             return;
         }
 
@@ -113,6 +122,14 @@ public class OrderSagaService {
                     payload.currency(),
                     "PAYMENT_SUCCEEDED_AFTER_DEADLINE"
             ));
+            enqueueOrderNotificationIfOwned(
+                    order.getId(),
+                    order.getUserId(),
+                    "ORDER_EXPIRED",
+                    order.getTotalPriceCents(),
+                    order.getCurrency(),
+                    "PAYMENT_SUCCEEDED_AFTER_DEADLINE"
+            );
             return;
         }
 
@@ -151,7 +168,16 @@ public class OrderSagaService {
 
         Optional<OrderEntity> cancelled = orderRepository.cancelIfPending(payload.orderId());
         if (cancelled.isPresent()) {
-            releaseOrderItemsStock(cancelled.get().getId(), cancelled.get().getUserId());
+            OrderEntity order = cancelled.get();
+            releaseOrderItemsStock(order.getId(), order.getUserId());
+            enqueueOrderNotificationIfOwned(
+                    order.getId(),
+                    order.getUserId(),
+                    "ORDER_CANCELLED",
+                    order.getTotalPriceCents(),
+                    order.getCurrency(),
+                    payload.reason()
+            );
             return;
         }
 
@@ -180,7 +206,38 @@ public class OrderSagaService {
         List<OrderItemEntity> items = orderItemRepository.findByOrderIdInOrderByOrderIdAscProductIdAsc(orderIds);
 
         releaseResourcesForItems(items, orderUserById);
+        for (OrderEntity order : expiredOrders) {
+            enqueueOrderNotificationIfOwned(
+                    order.getId(),
+                    order.getUserId(),
+                    "ORDER_EXPIRED",
+                    order.getTotalPriceCents(),
+                    order.getCurrency(),
+                    "PAYMENT_DEADLINE_EXPIRED"
+            );
+        }
         return expiredOrders.size();
+    }
+
+    private void enqueueOrderNotificationIfOwned(
+            UUID orderId,
+            UUID userId,
+            String notificationType,
+            long amountCents,
+            String currency,
+            String reason
+    ) {
+        if (userId == null) {
+            return;
+        }
+        outboxService.enqueueOrderNotification(new OrderNotificationEvent.Payload(
+                orderId,
+                userId,
+                notificationType,
+                amountCents,
+                currency,
+                reason
+        ));
     }
 
     private void releaseOrderItemsStock(UUID orderId, UUID userId) {

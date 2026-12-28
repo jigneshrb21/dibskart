@@ -150,7 +150,8 @@ public abstract class AbstractPhase2IntegrationTest {
         Map<String, String> groupToTopic = Map.of(
                 orderActivityGroupId, topicProperties.topics().orderEvents(),
                 topicProperties.consumer().paymentGroupId(), topicProperties.topics().paymentRequests(),
-                topicProperties.consumer().orderSagaGroupId(), topicProperties.topics().paymentResults()
+                topicProperties.consumer().orderSagaGroupId(), topicProperties.topics().paymentResults(),
+                topicProperties.consumer().notificationGroupId(), topicProperties.topics().notifications()
         );
         awaitConsumersDrained(
                 groupToTopic,
@@ -285,7 +286,7 @@ public abstract class AbstractPhase2IntegrationTest {
         fakePaymentGateway.reset();
         cachedDefaultCustomerToken = null;
         jdbcTemplate.execute(
-                "TRUNCATE TABLE order_activity_items, cart_items, carts, order_items, flash_sale_user_purchases, flash_sales, payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products, users CASCADE"
+                "TRUNCATE TABLE notifications, order_activity_items, cart_items, carts, order_items, flash_sale_user_purchases, flash_sales, payment_refunds, payments, saga_processed_events, order_activity, outbox_events, orders, inventory, products, users CASCADE"
         );
         adminBootstrapService.ensureBootstrapAdmin();
     }

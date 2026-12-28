@@ -107,4 +107,7 @@ interface OrderRepository extends JpaRepository<OrderEntity, UUID> {
 
     @Query(nativeQuery = true, value = "SELECT status FROM orders WHERE id = :orderId")
     Optional<String> findStatusById(@Param("orderId") UUID orderId);
+
+    @Query(nativeQuery = true, value = "SELECT user_id FROM orders WHERE id = :orderId")
+    Optional<UUID> findUserIdById(@Param("orderId") UUID orderId);
 }

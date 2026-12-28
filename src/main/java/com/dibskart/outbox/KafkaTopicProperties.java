@@ -14,6 +14,8 @@ public record KafkaTopicProperties(
             String paymentRequestsDlt,
             String paymentResults,
             String paymentResultsDlt,
+            String notifications,
+            String notificationsDlt,
             int partitions,
             int replicas
     ) {
@@ -22,6 +24,7 @@ public record KafkaTopicProperties(
     public record Consumer(
             String paymentGroupId,
             String orderSagaGroupId,
+            String notificationGroupId,
             Retry retry
     ) {
         public record Retry(

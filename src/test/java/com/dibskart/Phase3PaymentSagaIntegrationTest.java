@@ -141,7 +141,17 @@ class Phase3PaymentSagaIntegrationTest extends AbstractPhase2IntegrationTest {
                     "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ?",
                     Integer.class,
                     orderId
-            )).isEqualTo(3);
+            )).isEqualTo(4);
+            for (String eventType : List.of(
+                    "PaymentRequested", "PaymentSucceeded", "OrderConfirmed", "OrderNotificationRequested"
+            )) {
+                assertThat(jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ? AND event_type = ?",
+                        Integer.class,
+                        orderId,
+                        eventType
+                )).isEqualTo(1);
+            }
 
             List<ConsumerRecord<String, String>> reqRecords = pollUntilMatchingCount(
                     requestsConsumer, Duration.ofSeconds(5), 1, r -> orderId.toString().equals(r.key())
@@ -278,7 +288,17 @@ class Phase3PaymentSagaIntegrationTest extends AbstractPhase2IntegrationTest {
                 "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ?",
                 Integer.class,
                 orderId
-        )).isEqualTo(3);
+        )).isEqualTo(4);
+        for (String eventType : List.of(
+                "PaymentRequested", "PaymentSucceeded", "OrderConfirmed", "OrderNotificationRequested"
+        )) {
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ? AND event_type = ?",
+                    Integer.class,
+                    orderId,
+                    eventType
+            )).isEqualTo(1);
+        }
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM order_activity WHERE order_id = ?",
                 Integer.class,

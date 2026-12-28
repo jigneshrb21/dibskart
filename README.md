@@ -1,4 +1,4 @@
-# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4, Phase 5A, Phase 5B, Phase 5C & Phase 6A)
+# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4, Phase 5A, Phase 5B, Phase 5C, Phase 6A & Phase 6B)
 
 Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular monolith backed by PostgreSQL, Flyway, Apache Kafka (KRaft), and Redis.
 
@@ -14,7 +14,8 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
   - `com.dibskart.flashsale` — Time-windowed flash sales (`flash_sales`, `flash_sale_user_purchases`) judged by PostgreSQL `NOW()`, PostgreSQL `btree_gist` non-overlapping window constraint per product, cap on normal inventory (rejects with `409 FLASH_SALE_SOLD_OUT` when exhausted rather than falling back to regular price), and per-user quantity limits enforced on both first insert and subsequent updates.
   - `com.dibskart.order` — Authenticated multi-item order placement (`orders`, `order_items`) scoped to the JWT subject (`user_id`), paginated newest-first order history (`GET /api/v1/orders`, no N+1 queries), global lock ordering (`carts -> orders -> flash_sales -> flash_sale_user_purchases -> inventory`), per-user idempotency (`uk_orders_user_id_idempotency_key`), owner-scoped order lookup (`404` for other users' orders), `OrderPaymentEligibilityService` for the payment module, `OrderSagaService` releasing inventory, sale quantity, and user allowance at most once, and `OrderExpiryScheduler`.
   - `com.dibskart.payment` — Simulated payment processor consuming `payments.requests` (`PaymentRequested`, `PaymentRefundRequested`), verifying via `OrderPaymentEligibilityService` before starting a new charge (never charging if the order is no longer `PENDING_PAYMENT` or past its deadline, while still retrying already-`PROCESSING` payments with the same key), calling `PaymentGateway` (`FakePaymentGateway`) outside any database transaction, saving `payments` / `payment_refunds`, publishing `PaymentSucceeded` / `PaymentFailed` via the outbox, and running `PaymentRecoveryScheduler` to recover stale `PROCESSING` payments and refunds.
-  - `com.dibskart.outbox` — Transactional outbox (`outbox_events`), multi-instance safe lease claiming (`FOR UPDATE SKIP LOCKED` + `locked_by` ownership fencing), and event-type topic routing (`payments.requests`, `payments.results`, and `orders.events` exclusively for `OrderConfirmed`).
+  - `com.dibskart.outbox` — Transactional outbox (`outbox_events`), multi-instance safe lease claiming (`FOR UPDATE SKIP LOCKED` + `locked_by` ownership fencing), and event-type topic routing (`payments.requests`, `payments.results`, `notifications`, and `orders.events` exclusively for `OrderConfirmed`).
+  - `com.dibskart.notification` — Order notification module (`notifications`) consuming `OrderNotificationRequested` from `notifications` (`dibskart-notifications` consumer group, DLT `notifications.DLT`). Persists one row per `event_id` first (`ON CONFLICT (event_id) DO NOTHING`), then invokes `NotificationSender` outside any database transaction with the `eventId` and records `delivered_at` afterwards. On redelivery, sends only if `delivered_at IS NULL`; delivery failures retry (and route to `notifications.DLT` without mutating orders, payments, or stock, keeping the notification row visible with `delivered_at = NULL`). Delivery is **at-least-once**: a crash right after sending and before saving `delivered_at` can send twice for the same `eventId`. Ownerless orders (`user_id IS NULL`) emit no notifications.
   - `com.dibskart.activity` — Kafka consumer recording idempotent order activity (`order_activity` and `order_activity_items` with `ON CONFLICT DO NOTHING`), routing malformed/invalid messages straight to the matching `.DLT` topic and retrying transient/database errors with exponential backoff.
   - `com.dibskart.common` — Consistent `ApiError` JSON responses via `@RestControllerAdvice`, shared event contracts, and fail-fast Lettuce Redis client configuration.
 - **Concurrency & Saga Guarantees**:
@@ -42,6 +43,8 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
 - `POST /api/v1/orders` — Place a multi-item order for the authenticated JWT user (`items`: `1..50` distinct items, `1..1,000` units each, single currency). Requires `Idempotency-Key` header (unique per user). Returns `201 Created` for new orders and `200 OK` on idempotent replay. Uses the active flash-sale price and limits if active at checkout.
 - `GET /api/v1/orders` — List the authenticated JWT user's order history, newest first (`createdAt DESC, id DESC`), paginated (`page`, `size` default `20` / max `100`, max offset `10,000`).
 - `GET /api/v1/orders/{orderId}` — Fetch order details belonging to the authenticated JWT user (`404` if missing or owned by another user).
+- `GET /api/v1/notifications` — List the authenticated JWT user's order notifications (`ORDER_CONFIRMED`, `ORDER_CANCELLED`, `ORDER_EXPIRED`, `REFUND_COMPLETED`), newest first (`createdAt DESC, id DESC`), paginated (`page`, `size` default `20` / max `100`, max offset `10,000`).
+- `POST /api/v1/notifications/{notificationId}/read` — Mark a notification owned by the authenticated JWT user as read (`404` if missing or owned by another user).
 
 ## Local Setup
 
@@ -109,6 +112,15 @@ curl -s -X POST http://localhost:8080/api/v1/orders \
 List the customer's order history (newest first):
 ```bash
 curl -s "http://localhost:8080/api/v1/orders?page=0&size=20" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+List and mark the customer's notifications as read:
+```bash
+curl -s "http://localhost:8080/api/v1/notifications?page=0&size=20" \
+  -H "Authorization: Bearer $TOKEN"
+
+curl -s -X POST http://localhost:8080/api/v1/notifications/<notification-uuid>/read \
   -H "Authorization: Bearer $TOKEN"
 ```
 

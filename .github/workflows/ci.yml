@@ -12,6 +12,7 @@ on:
       - phase-5c-flash-sales
       - fix-flaky-load-tests
       - phase-6a-redis
+      - phase-6b-notifications
   pull_request:
     branches:
       - main

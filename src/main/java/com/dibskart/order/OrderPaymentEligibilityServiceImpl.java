@@ -32,4 +32,10 @@ class OrderPaymentEligibilityServiceImpl implements OrderPaymentEligibilityServi
         }
         return new ChargeEligibility(Decision.ELIGIBLE, status);
     }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<UUID> findOrderUserId(UUID orderId) {
+        return orderRepository.findUserIdById(orderId);
+    }
 }

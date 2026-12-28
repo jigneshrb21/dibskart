@@ -1,10 +1,13 @@
 package com.dibskart.order;
 
+import java.util.Optional;
 import java.util.UUID;
 
 public interface OrderPaymentEligibilityService {
 
     ChargeEligibility checkChargeEligibility(UUID orderId);
+
+    Optional<UUID> findOrderUserId(UUID orderId);
 
     enum Decision {
         ELIGIBLE,

@@ -61,4 +61,22 @@ class KafkaTopicConfig {
                 .replicas(topics.replicas())
                 .build();
     }
+
+    @Bean
+    NewTopic notificationsTopic(KafkaTopicProperties properties) {
+        var topics = properties.topics();
+        return TopicBuilder.name(topics.notifications())
+                .partitions(topics.partitions())
+                .replicas(topics.replicas())
+                .build();
+    }
+
+    @Bean
+    NewTopic notificationsDltTopic(KafkaTopicProperties properties) {
+        var topics = properties.topics();
+        return TopicBuilder.name(topics.notificationsDlt())
+                .partitions(topics.partitions())
+                .replicas(topics.replicas())
+                .build();
+    }
 }

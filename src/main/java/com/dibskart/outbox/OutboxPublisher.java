@@ -157,6 +157,7 @@ public class OutboxPublisher {
             case "OrderConfirmed" -> topics.orderEvents();
             case "PaymentRequested", "PaymentRefundRequested" -> topics.paymentRequests();
             case "PaymentSucceeded", "PaymentFailed" -> topics.paymentResults();
+            case "OrderNotificationRequested" -> topics.notifications();
             default -> throw new IllegalStateException("Unsupported outbox eventType: " + eventType);
         };
     }

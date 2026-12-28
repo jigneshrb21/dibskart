@@ -89,7 +89,7 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
                 int publishedByA = futureA.get();
                 int publishedByB = futureB.get();
 
-                assertThat(publishedByA + publishedByB).isEqualTo(totalOrders * 3);
+                assertThat(publishedByA + publishedByB).isEqualTo(totalOrders * 4);
             }
 
             List<ConsumerRecord<String, String>> records = pollUntilMatchingCount(
@@ -105,7 +105,16 @@ class OutboxTwoPublishersIntegrationTest extends AbstractPhase2IntegrationTest {
                 "SELECT COUNT(*) FROM outbox_events WHERE status = 'PUBLISHED' AND locked_by IS NULL",
                 Integer.class
         );
-        assertThat(publishedRows).isEqualTo(totalOrders * 3);
+        assertThat(publishedRows).isEqualTo(totalOrders * 4);
+        for (String eventType : List.of(
+                "PaymentRequested", "PaymentSucceeded", "OrderConfirmed", "OrderNotificationRequested"
+        )) {
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM outbox_events WHERE status = 'PUBLISHED' AND event_type = ?",
+                    Integer.class,
+                    eventType
+            )).isEqualTo(totalOrders);
+        }
 
         awaitCondition(Duration.ofSeconds(15), "all 25 order activities recorded", () -> {
             Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM order_activity", Integer.class);

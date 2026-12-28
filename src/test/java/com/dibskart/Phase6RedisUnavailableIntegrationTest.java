@@ -96,6 +96,7 @@ class Phase6RedisUnavailableIntegrationTest {
         registry.add("dibskart.payment.expiry-poll-interval-ms", () -> "600000");
         registry.add("dibskart.payment.recovery-poll-interval-ms", () -> "600000");
         registry.add("spring.kafka.listener.auto-startup", () -> "false");
+        registry.add("spring.kafka.admin.auto-create", () -> "false");
     }
 
     @AfterAll

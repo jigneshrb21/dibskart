@@ -72,11 +72,14 @@ dibskart:
       payment-requests-dlt: payments.requests.DLT
       payment-results: payments.results
       payment-results-dlt: payments.results.DLT
+      notifications: notifications
+      notifications-dlt: notifications.DLT
       partitions: 3
       replicas: 1
     consumer:
       payment-group-id: dibskart-payment-processor
       order-saga-group-id: dibskart-order-saga
+      notification-group-id: dibskart-notifications
       retry:
         initial-interval-ms: 1000
         multiplier: 2.0

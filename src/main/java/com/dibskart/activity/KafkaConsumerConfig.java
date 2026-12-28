@@ -34,6 +34,8 @@ class KafkaConsumerConfig {
                         dltTopic = topics.paymentRequestsDlt();
                     } else if (topics.paymentResults().equals(record.topic())) {
                         dltTopic = topics.paymentResultsDlt();
+                    } else if (topics.notifications().equals(record.topic())) {
+                        dltTopic = topics.notificationsDlt();
                     } else {
                         dltTopic = record.topic() + ".DLT";
                     }
