@@ -8,9 +8,11 @@ import com.dibskart.common.event.PaymentRefundRequestedEvent;
 import com.dibskart.common.event.PaymentSucceededEvent;
 import com.dibskart.flashsale.FlashSaleService;
 import com.dibskart.inventory.InventoryService;
+import com.dibskart.metrics.BusinessMetricsEvent;
 import com.dibskart.outbox.OutboxService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,6 +36,7 @@ public class OrderSagaService {
     private final InventoryService inventoryService;
     private final FlashSaleService flashSaleService;
     private final OutboxService outboxService;
+    private final ApplicationEventPublisher eventPublisher;
 
     OrderSagaService(
             OrderRepository orderRepository,
@@ -41,7 +44,8 @@ public class OrderSagaService {
             SagaProcessedEventRepository processedEventRepository,
             InventoryService inventoryService,
             FlashSaleService flashSaleService,
-            OutboxService outboxService
+            OutboxService outboxService,
+            ApplicationEventPublisher eventPublisher
     ) {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
@@ -49,6 +53,7 @@ public class OrderSagaService {
         this.inventoryService = inventoryService;
         this.flashSaleService = flashSaleService;
         this.outboxService = outboxService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -107,6 +112,7 @@ public class OrderSagaService {
                     order.getCurrency(),
                     null
             );
+            eventPublisher.publishEvent(new BusinessMetricsEvent.OrderOutcomeRecorded("confirmed"));
             return;
         }
 
@@ -130,6 +136,7 @@ public class OrderSagaService {
                     order.getCurrency(),
                     "PAYMENT_SUCCEEDED_AFTER_DEADLINE"
             );
+            eventPublisher.publishEvent(new BusinessMetricsEvent.OrderOutcomeRecorded("expired"));
             return;
         }
 
@@ -178,6 +185,7 @@ public class OrderSagaService {
                     order.getCurrency(),
                     payload.reason()
             );
+            eventPublisher.publishEvent(new BusinessMetricsEvent.OrderOutcomeRecorded("cancelled"));
             return;
         }
 
@@ -215,6 +223,7 @@ public class OrderSagaService {
                     order.getCurrency(),
                     "PAYMENT_DEADLINE_EXPIRED"
             );
+            eventPublisher.publishEvent(new BusinessMetricsEvent.OrderOutcomeRecorded("expired"));
         }
         return expiredOrders.size();
     }

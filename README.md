@@ -1,6 +1,6 @@
-# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4, Phase 5A, Phase 5B, Phase 5C, Phase 6A & Phase 6B)
+# Dibskart (Phase 1, Phase 2, Phase 3, Phase 4, Phase 5A, Phase 5B, Phase 5C, Phase 6A, Phase 6B & Phase 7)
 
-Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular monolith backed by PostgreSQL, Flyway, Apache Kafka (KRaft), and Redis.
+Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular monolith backed by PostgreSQL, Flyway, Apache Kafka (KRaft), Redis, Prometheus, and Grafana.
 
 ## Architecture
 
@@ -17,6 +17,7 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
   - `com.dibskart.outbox` — Transactional outbox (`outbox_events`), multi-instance safe lease claiming (`FOR UPDATE SKIP LOCKED` + `locked_by` ownership fencing), and event-type topic routing (`payments.requests`, `payments.results`, `notifications`, and `orders.events` exclusively for `OrderConfirmed`).
   - `com.dibskart.notification` — Order notification module (`notifications`) consuming `OrderNotificationRequested` from `notifications` (`dibskart-notifications` consumer group, DLT `notifications.DLT`). Persists one row per `event_id` first (`ON CONFLICT (event_id) DO NOTHING`), then invokes `NotificationSender` outside any database transaction with the `eventId` and records `delivered_at` afterwards. On redelivery, sends only if `delivered_at IS NULL`; delivery failures retry (and route to `notifications.DLT` without mutating orders, payments, or stock, keeping the notification row visible with `delivered_at = NULL`). Delivery is **at-least-once**: a crash right after sending and before saving `delivered_at` can send twice for the same `eventId`. Ownerless orders (`user_id IS NULL`) emit no notifications.
   - `com.dibskart.activity` — Kafka consumer recording idempotent order activity (`order_activity` and `order_activity_items` with `ON CONFLICT DO NOTHING`), routing malformed/invalid messages straight to the matching `.DLT` topic and retrying transient/database errors with exponential backoff.
+  - `com.dibskart.metrics` — Micrometer/Prometheus observability (`DibskartMetrics`, `BusinessMetricsListener`, `OutboxMetricsCollector`, `KafkaLagMetricsCollector`). Business counters increment only `AFTER_COMMIT` and are pre-registered at zero at startup. Gauges for unpublished outbox rows (including claimed and retrying rows) and Kafka consumer lag refresh on scheduled background polls (never on scrape/request); failed polls publish `NaN` and expose `dibskart_metrics_last_success_timestamp_seconds` so staleness is alerted. All labels are strictly low-cardinality (no user IDs, order IDs, emails, or raw URLs).
   - `com.dibskart.common` — Consistent `ApiError` JSON responses via `@RestControllerAdvice`, shared event contracts, and fail-fast Lettuce Redis client configuration.
 - **Concurrency & Saga Guarantees**:
   - Order creation (`PENDING_PAYMENT` with PostgreSQL `NOW()` deadline), inventory deduction, and `PaymentRequested` outbox enqueueing execute in a single database transaction.
@@ -58,10 +59,16 @@ Flash-sale order and inventory backend built as a Java 21 / Spring Boot modular 
    - `BOOTSTRAP_ADMIN_EMAIL` — Email for the initial `ADMIN` account.
    - `BOOTSTRAP_ADMIN_PASSWORD` — Password for the initial `ADMIN` account (8 chars..72 UTF-8 bytes).
    - `REDIS_HOST` / `REDIS_PORT` — Redis host and port (default `localhost:6379`).
-2. Start PostgreSQL (`postgres:16.6-alpine`), Kafka KRaft (`apache/kafka:3.8.1`), and Redis (`redis:7.4-alpine`):
+   - `MANAGEMENT_PORT` — Separate Actuator management port (default `9091`).
+   - `PROMETHEUS_PORT` / `GRAFANA_PORT` — Prometheus (`9090`) and Grafana (`3000`) ports, bound to `127.0.0.1` in Docker Compose.
+   - `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` — Grafana admin credentials (no default password in repo).
+2. Start PostgreSQL (`postgres:16.6-alpine`), Kafka KRaft (`apache/kafka:3.8.1`), Redis (`redis:7.4-alpine`), Prometheus (`prom/prometheus:v3.2.1`), and Grafana (`grafana/grafana:11.5.2`):
    ```bash
    docker compose --env-file .env up -d
    ```
+   - Management endpoints (on `http://localhost:9091`): `/actuator/health` (`show-details: never`; Redis down does **not** report `DOWN`) and `/actuator/prometheus`. Nothing from Actuator is exposed on the public API port (`8080`). **Security Warning: the management port exposes operational metrics without authentication and must never be exposed publicly.**
+   - Prometheus UI: `http://127.0.0.1:9090` (alert rules provisioned from `observability/prometheus/alerts.yml`: app down, HTTP 5xx error rate, outbox age, Kafka lag, dead-letter messages, and stale metrics collectors).
+   - Grafana UI: `http://127.0.0.1:3000` (Prometheus data source and **Dibskart Overview** dashboard provisioned from `observability/grafana/`).
 3. Run the application with environment variables loaded from `.env`:
    ```bash
    mvn spring-boot:run

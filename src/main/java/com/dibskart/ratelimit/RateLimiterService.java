@@ -1,6 +1,7 @@
 package com.dibskart.ratelimit;
 
 import com.dibskart.common.error.RateLimitExceededException;
+import com.dibskart.metrics.DibskartMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -29,10 +30,16 @@ public class RateLimiterService {
 
     private final StringRedisTemplate redisTemplate;
     private final RateLimitProperties properties;
+    private final DibskartMetrics metrics;
 
-    RateLimiterService(StringRedisTemplate redisTemplate, RateLimitProperties properties) {
+    RateLimiterService(
+            StringRedisTemplate redisTemplate,
+            RateLimitProperties properties,
+            DibskartMetrics metrics
+    ) {
         this.redisTemplate = redisTemplate;
         this.properties = properties;
+        this.metrics = metrics;
         if (properties.enabled()) {
             validateRule("register", properties.register());
             validateRule("login-ip", properties.loginIp());
@@ -48,6 +55,7 @@ public class RateLimiterService {
         String key = REGISTER_IP_PREFIX + ClientIpResolver.encodeForKey(clientIp);
         RateLimitProperties.LimitRule rule = properties.register();
         enforceLimits(
+                "register",
                 "register IP",
                 List.of(key),
                 rule.maxRequests(),
@@ -67,6 +75,7 @@ public class RateLimiterService {
 
         enforceLimits(
                 "login",
+                "login",
                 List.of(ipKey, emailKey),
                 ipRule.maxRequests(),
                 ipRule.windowSeconds() * 1000L,
@@ -82,6 +91,7 @@ public class RateLimiterService {
         String key = CHECKOUT_USER_PREFIX + userId;
         RateLimitProperties.LimitRule rule = properties.checkout();
         enforceLimits(
+                "checkout",
                 "checkout user " + userId,
                 List.of(key),
                 rule.maxRequests(),
@@ -89,7 +99,7 @@ public class RateLimiterService {
         );
     }
 
-    private void enforceLimits(String scope, List<String> keys, long... limitWindowPairs) {
+    private void enforceLimits(String endpoint, String scope, List<String> keys, long... limitWindowPairs) {
         String[] args = new String[limitWindowPairs.length];
         for (int i = 0; i < limitWindowPairs.length; i++) {
             args[i] = String.valueOf(limitWindowPairs[i]);
@@ -99,11 +109,13 @@ public class RateLimiterService {
         try {
             result = redisTemplate.execute(MULTI_BUCKET_SCRIPT, keys, (Object[]) args);
         } catch (RuntimeException ex) {
+            metrics.recordRedisFallback("rate_limiter", "check");
             log.warn("Redis rate limiter unavailable for {}; allowing request: {}", scope, ex.getMessage());
             return;
         }
 
         if (result == null || result.size() < 2) {
+            metrics.recordRedisFallback("rate_limiter", "check");
             log.warn("Unexpected empty Redis rate limiter response for {}; allowing request", scope);
             return;
         }
@@ -111,6 +123,7 @@ public class RateLimiterService {
         long allowed = toLong(result.get(0));
         long waitMs = toLong(result.get(1));
         if (allowed == 0L) {
+            metrics.recordRateLimitRejection(endpoint);
             long retryAfterSeconds = Math.max(1L, (waitMs + 999L) / 1000L);
             throw new RateLimitExceededException(
                     "Rate limit exceeded for " + scope + ". Retry in " + retryAfterSeconds + "s.",

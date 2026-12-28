@@ -1,5 +1,6 @@
 package com.dibskart.activity;
 
+import com.dibskart.metrics.DibskartMetrics;
 import com.dibskart.outbox.KafkaTopicProperties;
 import org.apache.kafka.common.TopicPartition;
 import org.slf4j.Logger;
@@ -21,24 +22,14 @@ class KafkaConsumerConfig {
     @Bean
     CommonErrorHandler kafkaErrorHandler(
             KafkaOperations<?, ?> kafkaOperations,
-            KafkaTopicProperties topicProperties
+            KafkaTopicProperties topicProperties,
+            DibskartMetrics metrics
     ) {
         var topics = topicProperties.topics();
         DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
                 kafkaOperations,
                 (record, ex) -> {
-                    String dltTopic;
-                    if (topics.orderEvents().equals(record.topic())) {
-                        dltTopic = topics.orderEventsDlt();
-                    } else if (topics.paymentRequests().equals(record.topic())) {
-                        dltTopic = topics.paymentRequestsDlt();
-                    } else if (topics.paymentResults().equals(record.topic())) {
-                        dltTopic = topics.paymentResultsDlt();
-                    } else if (topics.notifications().equals(record.topic())) {
-                        dltTopic = topics.notificationsDlt();
-                    } else {
-                        dltTopic = record.topic() + ".DLT";
-                    }
+                    String dltTopic = resolveDltTopic(topics, record.topic());
                     return new TopicPartition(dltTopic, record.partition());
                 }
         );
@@ -49,7 +40,10 @@ class KafkaConsumerConfig {
         backOff.setMultiplier(retryConfig.multiplier());
         backOff.setMaxInterval(retryConfig.maxIntervalMs());
 
-        DefaultErrorHandler errorHandler = new DefaultErrorHandler(recoverer, backOff);
+        DefaultErrorHandler errorHandler = new DefaultErrorHandler((record, ex) -> {
+            recoverer.accept(record, ex);
+            metrics.recordDltMessage(resolveDltTopic(topics, record.topic()));
+        }, backOff);
         errorHandler.addNotRetryableExceptions(
                 NonRetryableMessageException.class,
                 DeserializationException.class
@@ -60,5 +54,18 @@ class KafkaConsumerConfig {
                         record.topic(), record.partition(), record.offset(), deliveryAttempt, ex.getMessage())
         );
         return errorHandler;
+    }
+
+    private static String resolveDltTopic(KafkaTopicProperties.Topics topics, String sourceTopic) {
+        if (topics.orderEvents().equals(sourceTopic)) {
+            return topics.orderEventsDlt();
+        } else if (topics.paymentRequests().equals(sourceTopic)) {
+            return topics.paymentRequestsDlt();
+        } else if (topics.paymentResults().equals(sourceTopic)) {
+            return topics.paymentResultsDlt();
+        } else if (topics.notifications().equals(sourceTopic)) {
+            return topics.notificationsDlt();
+        }
+        return sourceTopic + ".DLT";
     }
 }

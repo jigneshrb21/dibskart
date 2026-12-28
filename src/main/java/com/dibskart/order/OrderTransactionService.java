@@ -4,9 +4,11 @@ import com.dibskart.common.event.PaymentRequestedEvent;
 import com.dibskart.flashsale.FlashSaleService;
 import com.dibskart.flashsale.FlashSaleStateConflictException;
 import com.dibskart.inventory.InventoryService;
+import com.dibskart.metrics.BusinessMetricsEvent;
 import com.dibskart.outbox.OutboxService;
 import com.dibskart.product.ProductLookupService;
 import com.dibskart.product.ProductSnapshot;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -33,6 +35,7 @@ class OrderTransactionService {
     private final FlashSaleService flashSaleService;
     private final OutboxService outboxService;
     private final PaymentProperties paymentProperties;
+    private final ApplicationEventPublisher eventPublisher;
 
     OrderTransactionService(
             OrderRepository orderRepository,
@@ -41,7 +44,8 @@ class OrderTransactionService {
             InventoryService inventoryService,
             FlashSaleService flashSaleService,
             OutboxService outboxService,
-            PaymentProperties paymentProperties
+            PaymentProperties paymentProperties,
+            ApplicationEventPublisher eventPublisher
     ) {
         if (paymentProperties.timeoutMs() <= 0) {
             throw new IllegalStateException("dibskart.payment.timeout-ms must be > 0");
@@ -53,6 +57,7 @@ class OrderTransactionService {
         this.flashSaleService = flashSaleService;
         this.outboxService = outboxService;
         this.paymentProperties = paymentProperties;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional(readOnly = true)
@@ -264,6 +269,7 @@ class OrderTransactionService {
                 savedOrder.getPaymentDeadlineAt(),
                 eventItems
         ));
+        eventPublisher.publishEvent(new BusinessMetricsEvent.OrderOutcomeRecorded("placed"));
 
         return toResponse(savedOrder, savedItems);
     }

@@ -1,5 +1,6 @@
 package com.dibskart.common.error;
 
+import com.dibskart.metrics.DibskartMetrics;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.time.Instant;
 import java.util.List;
@@ -23,6 +25,12 @@ import java.util.List;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    private final DibskartMetrics metrics;
+
+    GlobalExceptionHandler(DibskartMetrics metrics) {
+        this.metrics = metrics;
+    }
 
     @ExceptionHandler(RateLimitExceededException.class)
     public ResponseEntity<ApiError> handleRateLimitExceeded(
@@ -45,6 +53,13 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DomainException.class)
     public ResponseEntity<ApiError> handleDomainException(DomainException ex, HttpServletRequest request) {
+        switch (ex.getCode()) {
+            case "FLASH_SALE_SOLD_OUT" -> metrics.recordFlashSaleRejection("sold_out");
+            case "FLASH_SALE_USER_LIMIT_EXCEEDED" -> metrics.recordFlashSaleRejection("user_limit");
+            case "FLASH_SALE_STATE_CONFLICT" -> metrics.recordFlashSaleRejection("state_conflict");
+            default -> {
+            }
+        }
         return buildResponse(ex.getStatus(), ex.getCode(), ex.getMessage(), request, List.of());
     }
 
@@ -143,6 +158,20 @@ public class GlobalExceptionHandler {
                 HttpStatus.BAD_REQUEST,
                 "INVALID_PARAMETER",
                 "Invalid value for parameter '" + ex.getName() + "'",
+                request,
+                List.of()
+        );
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiError> handleNotFound(
+            NoResourceFoundException ex,
+            HttpServletRequest request
+    ) {
+        return buildResponse(
+                HttpStatus.NOT_FOUND,
+                "NOT_FOUND",
+                "Resource not found",
                 request,
                 List.of()
         );

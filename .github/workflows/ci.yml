@@ -13,6 +13,7 @@ on:
       - fix-flaky-load-tests
       - phase-6a-redis
       - phase-6b-notifications
+      - phase-7-monitoring
   pull_request:
     branches:
       - main

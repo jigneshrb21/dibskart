@@ -1,5 +1,6 @@
 package com.dibskart.catalog;
 
+import com.dibskart.metrics.DibskartMetrics;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,11 +25,13 @@ class CatalogCacheService {
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
     private final CatalogCacheProperties properties;
+    private final DibskartMetrics metrics;
 
     CatalogCacheService(
             StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper,
-            CatalogCacheProperties properties
+            CatalogCacheProperties properties,
+            DibskartMetrics metrics
     ) {
         if (properties.enabled() && properties.ttlSeconds() <= 0) {
             throw new IllegalStateException("dibskart.cache.catalog.ttl-seconds must be > 0 when enabled");
@@ -36,6 +39,7 @@ class CatalogCacheService {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
         this.properties = properties;
+        this.metrics = metrics;
     }
 
     boolean isEnabled() {
@@ -76,7 +80,7 @@ class CatalogCacheService {
             return Optional.empty();
         }
         String key = buildListKey(version, page, size, sortField, sortDirection);
-        return readJson(key, ProductPageResponse.class);
+        return readJson("list", key, ProductPageResponse.class);
     }
 
     void putListPage(
@@ -99,7 +103,7 @@ class CatalogCacheService {
             return Optional.empty();
         }
         String key = buildDetailKey(version, productId);
-        return readJson(key, CatalogProductResponse.class);
+        return readJson("detail", key, CatalogProductResponse.class);
     }
 
     void putDetail(long version, UUID productId, CatalogProductResponse response) {
@@ -120,6 +124,7 @@ class CatalogCacheService {
             }
             redisTemplate.opsForValue().increment(LIST_VERSION_KEY);
         } catch (RuntimeException ex) {
+            metrics.recordRedisFallback("catalog_cache", "evict");
             log.warn("Redis catalog cache eviction failed for product {}: {}", productId, ex.getMessage());
         }
     }
@@ -140,19 +145,24 @@ class CatalogCacheService {
             }
             return OptionalLong.of(Long.parseLong(raw.trim()));
         } catch (RuntimeException ex) {
+            metrics.recordRedisFallback("catalog_cache", "version_read");
             log.warn("Redis cache version read failed for key {}; bypassing cache: {}", versionKey, ex.getMessage());
             return OptionalLong.empty();
         }
     }
 
-    private <T> Optional<T> readJson(String key, Class<T> type) {
+    private <T> Optional<T> readJson(String cacheType, String key, Class<T> type) {
         try {
             String raw = redisTemplate.opsForValue().get(key);
             if (raw == null) {
+                metrics.recordCatalogCache(cacheType, "miss");
                 return Optional.empty();
             }
-            return Optional.of(objectMapper.readValue(raw, type));
+            T value = objectMapper.readValue(raw, type);
+            metrics.recordCatalogCache(cacheType, "hit");
+            return Optional.of(value);
         } catch (Exception ex) {
+            metrics.recordRedisFallback("catalog_cache", "get");
             log.warn("Redis catalog cache read failed for key {}; falling back to DB: {}", key, ex.getMessage());
             return Optional.empty();
         }
@@ -163,6 +173,7 @@ class CatalogCacheService {
             String json = objectMapper.writeValueAsString(value);
             redisTemplate.opsForValue().set(key, json, Duration.ofSeconds(properties.ttlSeconds()));
         } catch (Exception ex) {
+            metrics.recordRedisFallback("catalog_cache", "put");
             log.warn("Redis catalog cache write failed for key {}: {}", key, ex.getMessage());
         }
     }

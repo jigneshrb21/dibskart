@@ -1,6 +1,7 @@
 package com.dibskart.ratelimit;
 
 import com.dibskart.common.error.RateLimitExceededException;
+import com.dibskart.metrics.DibskartMetrics;
 import io.lettuce.core.RedisException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +28,9 @@ class RedisRateLimiterUnitTest {
     @Mock
     private StringRedisTemplate redisTemplate;
 
+    @Mock
+    private DibskartMetrics metrics;
+
     private RateLimitProperties defaultProps;
     private RateLimiterService service;
 
@@ -40,7 +44,7 @@ class RedisRateLimiterUnitTest {
                 new RateLimitProperties.LimitRule(5, 60),
                 new RateLimitProperties.LimitRule(10, 60)
         );
-        service = new RateLimiterService(redisTemplate, defaultProps);
+        service = new RateLimiterService(redisTemplate, defaultProps, metrics);
     }
 
     @Test

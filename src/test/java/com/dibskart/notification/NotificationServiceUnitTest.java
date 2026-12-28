@@ -2,6 +2,7 @@ package com.dibskart.notification;
 
 import com.dibskart.activity.NonRetryableMessageException;
 import com.dibskart.common.event.OrderNotificationEvent;
+import com.dibskart.metrics.DibskartMetrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -31,11 +32,14 @@ class NotificationServiceUnitTest {
     @Mock
     private NotificationSender notificationSender;
 
+    @Mock
+    private DibskartMetrics metrics;
+
     private NotificationService service;
 
     @BeforeEach
     void setUp() {
-        service = new NotificationService(transactionService, notificationSender);
+        service = new NotificationService(transactionService, notificationSender, metrics);
     }
 
     @Test

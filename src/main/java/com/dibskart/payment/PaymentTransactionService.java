@@ -3,10 +3,12 @@ package com.dibskart.payment;
 import com.dibskart.common.event.OrderNotificationEvent;
 import com.dibskart.common.event.PaymentFailedEvent;
 import com.dibskart.common.event.PaymentSucceededEvent;
+import com.dibskart.metrics.BusinessMetricsEvent;
 import com.dibskart.order.OrderPaymentEligibilityService;
 import com.dibskart.outbox.OutboxService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,17 +28,20 @@ public class PaymentTransactionService {
     private final PaymentRefundRepository paymentRefundRepository;
     private final OrderPaymentEligibilityService orderPaymentEligibilityService;
     private final OutboxService outboxService;
+    private final ApplicationEventPublisher eventPublisher;
 
     PaymentTransactionService(
             PaymentRepository paymentRepository,
             PaymentRefundRepository paymentRefundRepository,
             OrderPaymentEligibilityService orderPaymentEligibilityService,
-            OutboxService outboxService
+            OutboxService outboxService,
+            ApplicationEventPublisher eventPublisher
     ) {
         this.paymentRepository = paymentRepository;
         this.paymentRefundRepository = paymentRefundRepository;
         this.orderPaymentEligibilityService = orderPaymentEligibilityService;
         this.outboxService = outboxService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -93,15 +98,18 @@ public class PaymentTransactionService {
     public void recordChargeResult(UUID orderId, PaymentGateway.ChargeResult result) {
         if (result.approved()) {
             Optional<PaymentEntity> updated = paymentRepository.markSucceeded(orderId, result.gatewayReference());
-            updated.ifPresent(payment -> outboxService.enqueuePaymentSucceeded(
-                    new PaymentSucceededEvent.Payload(
-                            payment.getId(),
-                            payment.getOrderId(),
-                            payment.getAmountCents(),
-                            payment.getCurrency(),
-                            payment.getGatewayReference()
-                    )
-            ));
+            updated.ifPresent(payment -> {
+                outboxService.enqueuePaymentSucceeded(
+                        new PaymentSucceededEvent.Payload(
+                                payment.getId(),
+                                payment.getOrderId(),
+                                payment.getAmountCents(),
+                                payment.getCurrency(),
+                                payment.getGatewayReference()
+                        )
+                );
+                eventPublisher.publishEvent(new BusinessMetricsEvent.PaymentOutcomeRecorded("succeeded"));
+            });
             return;
         }
 
@@ -109,15 +117,18 @@ public class PaymentTransactionService {
                 ? "PAYMENT_DECLINED"
                 : result.failureReason();
         Optional<PaymentEntity> updated = paymentRepository.markDeclined(orderId, reason);
-        updated.ifPresent(payment -> outboxService.enqueuePaymentFailed(
-                new PaymentFailedEvent.Payload(
-                        payment.getId(),
-                        payment.getOrderId(),
-                        payment.getAmountCents(),
-                        payment.getCurrency(),
-                        payment.getFailureReason()
-                )
-        ));
+        updated.ifPresent(payment -> {
+            outboxService.enqueuePaymentFailed(
+                    new PaymentFailedEvent.Payload(
+                            payment.getId(),
+                            payment.getOrderId(),
+                            payment.getAmountCents(),
+                            payment.getCurrency(),
+                            payment.getFailureReason()
+                    )
+            );
+            eventPublisher.publishEvent(new BusinessMetricsEvent.PaymentOutcomeRecorded("declined"));
+        });
     }
 
     @Transactional
@@ -167,6 +178,7 @@ public class PaymentTransactionService {
                             refund.getReason()
                     ))
             );
+            eventPublisher.publishEvent(new BusinessMetricsEvent.RefundOutcomeRecorded("completed"));
         }
     }
 

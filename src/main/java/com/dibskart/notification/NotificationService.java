@@ -2,6 +2,7 @@ package com.dibskart.notification;
 
 import com.dibskart.activity.NonRetryableMessageException;
 import com.dibskart.common.event.OrderNotificationEvent;
+import com.dibskart.metrics.DibskartMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -21,13 +22,16 @@ public class NotificationService {
 
     private final NotificationTransactionService transactionService;
     private final NotificationSender notificationSender;
+    private final DibskartMetrics metrics;
 
     NotificationService(
             NotificationTransactionService transactionService,
-            NotificationSender notificationSender
+            NotificationSender notificationSender,
+            DibskartMetrics metrics
     ) {
         this.transactionService = transactionService;
         this.notificationSender = notificationSender;
+        this.metrics = metrics;
     }
 
     public void handleOrderNotificationEvent(OrderNotificationEvent event) {
@@ -81,7 +85,12 @@ public class NotificationService {
         }
 
         // Deliver outside any database transaction; failures retry via Kafka and leave delivered_at NULL.
-        notificationSender.send(pendingDelivery.get());
+        try {
+            notificationSender.send(pendingDelivery.get());
+        } catch (RuntimeException ex) {
+            metrics.recordNotificationDeliveryFailure(type.name());
+            throw ex;
+        }
         transactionService.markDelivered(event.eventId());
     }
 

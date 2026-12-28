@@ -34,7 +34,9 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.kafka.listener.auto-startup=false",
         "spring.kafka.admin.auto-create=false",
         "dibskart.cache.catalog.enabled=false",
-        "dibskart.rate-limit.enabled=false"
+        "dibskart.rate-limit.enabled=false",
+        "management.server.port=0",
+        "dibskart.metrics.schedulers-enabled=false"
 })
 public abstract class AbstractPostgresIntegrationTest {
 

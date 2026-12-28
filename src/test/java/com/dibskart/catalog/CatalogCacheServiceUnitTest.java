@@ -1,5 +1,6 @@
 package com.dibskart.catalog;
 
+import com.dibskart.metrics.DibskartMetrics;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.lettuce.core.RedisException;
@@ -33,6 +34,9 @@ class CatalogCacheServiceUnitTest {
     @Mock
     private ValueOperations<String, String> valueOperations;
 
+    @Mock
+    private DibskartMetrics metrics;
+
     private CatalogCacheService service;
 
     @BeforeEach
@@ -41,7 +45,8 @@ class CatalogCacheServiceUnitTest {
         service = new CatalogCacheService(
                 redisTemplate,
                 objectMapper,
-                new CatalogCacheProperties(true, 60, 9)
+                new CatalogCacheProperties(true, 60, 9),
+                metrics
         );
     }
 

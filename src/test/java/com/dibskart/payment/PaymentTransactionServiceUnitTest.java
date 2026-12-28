@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.util.Optional;
 import java.util.UUID;
@@ -34,6 +35,9 @@ class PaymentTransactionServiceUnitTest {
     @Mock
     private OutboxService outboxService;
 
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
+
     private PaymentTransactionService service;
 
     @BeforeEach
@@ -42,7 +46,8 @@ class PaymentTransactionServiceUnitTest {
                 paymentRepository,
                 paymentRefundRepository,
                 orderPaymentEligibilityService,
-                outboxService
+                outboxService,
+                eventPublisher
         );
     }
 
