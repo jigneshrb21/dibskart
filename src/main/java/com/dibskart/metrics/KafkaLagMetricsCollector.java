@@ -1,5 +1,6 @@
 package com.dibskart.metrics;
 
+import jakarta.annotation.PreDestroy;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.ListOffsetsResult;
@@ -9,33 +10,58 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @Component
-public class KafkaLagMetricsCollector {
+public class KafkaLagMetricsCollector implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(KafkaLagMetricsCollector.class);
     private static final long ADMIN_TIMEOUT_SECONDS = 5L;
+    private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(2);
 
-    private final String bootstrapServers;
+    private final Supplier<AdminClient> adminClientFactory;
     private final DibskartMetrics metrics;
     private final MetricsProperties properties;
+    private final Object clientLock = new Object();
 
+    private AdminClient adminClient;
+    private boolean closed;
+
+    @Autowired
     KafkaLagMetricsCollector(
             @Value("${spring.kafka.bootstrap-servers}") String bootstrapServers,
             DibskartMetrics metrics,
             MetricsProperties properties
     ) {
-        this.bootstrapServers = bootstrapServers;
+        this(
+                () -> AdminClient.create(Map.of(
+                        AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers,
+                        AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, 3000,
+                        AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, 4000
+                )),
+                metrics,
+                properties
+        );
+    }
+
+    KafkaLagMetricsCollector(
+            Supplier<AdminClient> adminClientFactory,
+            DibskartMetrics metrics,
+            MetricsProperties properties
+    ) {
+        this.adminClientFactory = adminClientFactory;
         this.metrics = metrics;
         this.properties = properties;
     }
@@ -54,13 +80,16 @@ public class KafkaLagMetricsCollector {
             return;
         }
 
-        Map<String, Object> adminProps = Map.of(
-                AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers,
-                AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, 3000,
-                AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, 4000
-        );
+        AdminClient admin;
+        try {
+            admin = getOrCreateAdminClient();
+        } catch (RuntimeException ex) {
+            metrics.markKafkaLagUnavailable();
+            log.warn("Failed creating Kafka AdminClient for lag metrics: {}", ex.getMessage());
+            return;
+        }
 
-        try (AdminClient admin = AdminClient.create(adminProps)) {
+        try {
             List<String> topics = monitored.stream()
                     .map(DibskartMetrics.GroupTopicKey::topic)
                     .distinct()
@@ -109,8 +138,68 @@ public class KafkaLagMetricsCollector {
             if (ex instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
+            if (isFatalClientException(ex)) {
+                resetAdminClient(admin);
+            }
             metrics.markKafkaLagUnavailable();
             log.warn("Failed refreshing Kafka consumer lag metrics: {}", ex.getMessage());
+        }
+    }
+
+    private AdminClient getOrCreateAdminClient() {
+        synchronized (clientLock) {
+            if (closed) {
+                throw new IllegalStateException("KafkaLagMetricsCollector is already closed");
+            }
+            if (adminClient == null) {
+                adminClient = adminClientFactory.get();
+            }
+            return adminClient;
+        }
+    }
+
+    private void resetAdminClient(AdminClient failedClient) {
+        AdminClient toClose = null;
+        synchronized (clientLock) {
+            if (adminClient == failedClient) {
+                toClose = adminClient;
+                adminClient = null;
+            }
+        }
+        closeQuietly(toClose);
+    }
+
+    private static boolean isFatalClientException(Exception ex) {
+        Throwable current = ex;
+        while (current != null) {
+            if (current.getClass().getSimpleName().contains("Closed")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    @PreDestroy
+    @Override
+    public void close() {
+        AdminClient toClose;
+        synchronized (clientLock) {
+            closed = true;
+            toClose = adminClient;
+            adminClient = null;
+        }
+        closeQuietly(toClose);
+    }
+
+    private static void closeQuietly(AdminClient client) {
+        if (client == null) {
+            return;
+        }
+        try {
+            client.close(CLOSE_TIMEOUT);
+        } catch (RuntimeException ex) {
+            log.warn("Error closing Kafka AdminClient for lag metrics: {}", ex.getMessage());
         }
     }
 }
